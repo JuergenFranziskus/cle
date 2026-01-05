@@ -1,86 +1,56 @@
-use crate::span::Span;
+use crate::{span::Span, token::Token};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ast {
     pub members: Vec<AstMember>,
 }
-#[derive(Clone, Debug)]
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AstMember {
-    Function(Func),
+    Function(Function),
 }
 
-#[derive(Clone, Debug)]
-pub struct Func {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
     pub span: Span,
-    pub name: String,
-    pub entry: Option<Span>,
+    pub name: Token,
+    pub double_colon: Token,
+    pub fun_keyword: Token,
+    pub entry_keyword: Option<Token>,
+    pub open_paren: Token,
+    pub close_paren: Token,
     pub ret_ty: Option<TyExpr>,
-    pub params: Vec<FuncParam>,
-    pub body: Expr,
+    pub body: BlockExpr,
 }
 
-#[derive(Clone, Debug)]
-pub struct FuncParam {
-    pub span: Span,
-    pub name: String,
-    pub ty: TyExpr,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expr {
+    pub span: Span,
     pub kind: ExprKind,
-    pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
-    Binary(BinOp, Box<Expr>, Box<Expr>),
-    Block {
-        statements: Vec<Expr>,
-        value: Option<Box<Expr>>,
-    },
-    Call(Box<Expr>, Vec<Expr>),
-    DeclareVar(String, bool),
-    Name(String),
-    Decimal(i128),
-    Unary(UnOp, Box<Expr>),
+    Decimal,
+    Block(BlockExpr),
 }
 
-#[derive(Copy, Clone, Debug)]
-pub enum BinOp {
-    Add,
-    Subtract,
-    Multiply,
-    Divide,
-    Assign,
-}
-impl BinOp {
-    pub fn binding_power(self) -> (i8, i8) {
-        use BinOp::*;
-        match self {
-            Assign => (-9, -10),
-            Add | Subtract => (0, 1),
-            Multiply | Divide => (10, 11),
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug)]
-pub enum UnOp {
-    Negate,
-    AddrOf,
-    AddrOfMut,
-    Dereference,
-}
-
-#[derive(Clone, Debug)]
-pub struct TyExpr {
-    pub kind: TyExprKind,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockExpr {
     pub span: Span,
+    pub open_brace: Token,
+    pub close_brace: Token,
+    pub statements: Vec<(Expr, Token)>,
+    pub value: Option<Box<Expr>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TyExpr {
+    pub span: Span,
+    pub kind: TyExprKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TyExprKind {
-    Named(String),
-    Pointer(Box<TyExpr>, bool),
+    Named,
 }

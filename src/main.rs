@@ -1,87 +1,35 @@
-use std::process::Command;
-
 use cle::{
-    code_gen::CodeGen,
     parser::Parser,
-    symbols::Symbols,
-    target::{LINUX_X86_64, Target},
+    sym::{Sym, target::LINUX_X64},
     token::lex,
-    type_check::TyCheck,
+    ty_check::TyCheck,
+    tys::Tys,
 };
-use x86_writer::nasm_writer::NasmWriter;
 
-const SRC_FILE: &str = "cle_program/main.cle";
-const TARGET: Target = LINUX_X86_64;
+const SRC_FILE: &str = "cle_package/main.cle";
 
-fn main() {
+fn main() -> Result<(), ()> {
     let src = std::fs::read_to_string(SRC_FILE).unwrap();
     let tokens = lex(&src);
-    let (ast, parse_errs) = Parser::new(&tokens, &src).parse();
-    for err in &parse_errs {
-        eprintln!("Parse error: {err:?}");
+    let (ast, parse_errs) = Parser::new(&src, &tokens).parse();
+    for parse_err in &parse_errs {
+        eprintln!("Parse err at {:?}: {:?}", parse_err.at, parse_err.kind);
     }
-    if !parse_errs.is_empty() {
-        eprintln!("Encountered parse errors, terminating");
-        return;
-    }
-
-    let mut sym = Symbols::new(TARGET);
-    let (expr_tree, ty_errs) = TyCheck::new().type_check(&ast, &mut sym);
-    for err in &ty_errs {
-        eprintln!("Type Error: {err:?}");
-    }
-    if !ty_errs.is_empty() {
-        eprintln!("Encountered type errors, terminating");
-        return;
+    if parse_errs.len() != 0 {
+        return Err(());
     }
 
-    let mut out = Vec::new();
-    let writer = NasmWriter::new(&mut out);
-    CodeGen::new(writer).gen_code(&expr_tree, &sym).unwrap();
-    let code = String::from_utf8(out).unwrap();
-
-    println!("----------------------------------------------------------------");
-    print!("{code}");
-    println!("----------------------------------------------------------------");
-
-    std::fs::write("target/main.nasm", &code).unwrap();
-
-    let out = Command::new("nasm")
-        .arg("-felf64")
-        .arg("-g")
-        .arg("-otarget/main.o")
-        .arg("target/main.nasm")
-        .output()
-        .unwrap();
-    if !out.status.success() {
-        eprintln!("nasm exited abnormally:");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        eprintln!("{stderr}");
-        return;
+    let mut sym = Sym::new(LINUX_X64);
+    let mut ty = Tys::new();
+    let (etree, ty_errs) = TyCheck::new(&src).check(&ast, &mut sym, &mut ty);
+    for ty_err in &ty_errs {
+        eprintln!("Type error at {:?}: {}", ty_err.span, ty_err.message);
+    }
+    if ty_errs.len() != 0 {
+        return Err(());
     }
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    println!("nasm exited normally:");
-    print!("{stdout}");
+    println!("{etree:#?}");
 
-    let out = Command::new("ld")
-        .arg("-otarget/main")
-        .arg("target/main.o")
-        .output()
-        .unwrap();
-    if !out.status.success() {
-        eprintln!("ld exited abnormally:");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        eprintln!("{stderr}");
-        return;
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    println!("ld exited normally:");
-    print!("{stdout}");
-
-    println!("Running generated program:");
-    println!("----------------------------------------------------------------");
-    let status = Command::new("target/main").status().unwrap();
-    println!("----------------------------------------------------------------");
-    println!("Program exited with code {}", status.code().unwrap());
+    Ok(())
 }

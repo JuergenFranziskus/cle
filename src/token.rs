@@ -1,71 +1,62 @@
-use logos::Logos;
+use logos::{Logos, skip};
 
 use crate::span::Span;
 
 pub fn lex(src: &str) -> Vec<Token> {
-    let mut tokens: Vec<Token> = TokenKind::lexer(src)
+    let mut tokens: Vec<_> = TokenKind::lexer(src)
         .spanned()
-        .map(|(t, s)| {
-            let kind = t.unwrap_or(TokenKind::Error);
-            let span = Span::from_points(s.start as u32, s.end as u32);
-            Token { kind, span }
+        .map(|(k, s)| {
+            let k = k.unwrap_or(TokenKind::Error);
+            let s = Span::from_points(s.start, s.end);
+            Token { kind: k, span: s }
         })
         .collect();
     tokens.push(Token {
         kind: TokenKind::Eof,
-        span: Span::new(src.len() as u32, 0),
+        span: Span::new(src.len(), 0),
     });
     tokens
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Token {
-    pub kind: TokenKind,
     pub span: Span,
+    pub kind: TokenKind,
 }
 
-#[derive(Logos, Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Logos, Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TokenKind {
-    #[regex("[a-zA-Z_][0-9a-zA-Z_]*[']*")]
-    Identifier,
-    #[regex("@[a-zA-Z_][0-9a-zA-Z_]*[']*")]
-    EscapedIdentifier,
-    #[regex("-?[0-9][0-9_]*")]
-    DecimalLiteral,
+    #[token("{")]
+    OpenBrace,
+    #[token("[")]
+    OpenBracket,
+    #[token("(")]
+    OpenParen,
+    #[token("}")]
+    CloseBrace,
+    #[token("]")]
+    CloseBracket,
+    #[token(")")]
+    CloseParen,
 
+    #[token(":")]
+    Colon,
     #[token("::")]
     DoubleColon,
     #[token(";")]
     Semicolon,
-    #[token("(")]
-    OpenParenthesis,
-    #[token(")")]
-    CloseParenthesis,
-    #[token("{")]
-    OpenBrace,
-    #[token("}")]
-    CloseBrace,
-    #[token("+")]
-    Plus,
-    #[token("-")]
-    Minus,
-    #[token("*")]
-    Asterisk,
-    #[token("/")]
-    Slash,
-    #[token("=")]
-    Equal,
-    #[token(",")]
-    Comma,
-    #[token("!")]
-    Exclamation,
-    #[token("&")]
-    Ampersand,
 
-    #[regex(r"//[^\n]*", logos::skip)]
-    Comment,
-    #[regex(r"[ \n\t\f]+", logos::skip)]
+    #[regex(r"\@[_a-zA-Z][_a-zA-Z0-9]*")]
+    AtIdentifier,
+    #[regex(r"[_a-zA-Z][_a-zA-Z0-9]*")]
+    Identifier,
+    #[regex(r"-?[0-9][0-9_]*")]
+    DecimalLiteral,
+
+    #[regex(r"[ \t\n]", skip)]
     Whitespace,
+    #[regex(r"//.*\n", skip)]
+    Comment,
     Error,
     Eof,
 }
