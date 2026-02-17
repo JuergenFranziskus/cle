@@ -1,9 +1,10 @@
+use std::rc::Rc;
+
 use cle::{
     parser::Parser,
-    sym::{Sym, target::LINUX_X64},
+    sym::{Sym, target::Target},
     token::lex,
     ty_check::TyCheck,
-    tys::Tys,
 };
 
 const SRC_FILE: &str = "cle_package/main.cle";
@@ -19,17 +20,14 @@ fn main() -> Result<(), ()> {
         return Err(());
     }
 
-    let mut sym = Sym::new(LINUX_X64);
-    let mut ty = Tys::new();
-    let (etree, ty_errs) = TyCheck::new(&src).check(&ast, &mut sym, &mut ty);
+    let sym = Rc::new(Sym::new(Target::LINUX_X64));
+    let (etree, ty_errs) = TyCheck::new(&src, Rc::clone(&sym)).check(&ast);
     for ty_err in &ty_errs {
         eprintln!("Type error at {:?}: {}", ty_err.span, ty_err.message);
     }
     if ty_errs.len() != 0 {
         return Err(());
     }
-
-    println!("{etree:#?}");
 
     Ok(())
 }

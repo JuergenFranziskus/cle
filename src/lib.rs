@@ -1,9 +1,10 @@
 pub mod ast;
+pub mod code_gen;
 pub mod etree;
 pub mod parser;
 pub mod span;
 pub mod sym;
 pub mod token;
+pub mod ty;
 pub mod ty_check;
-pub mod tys;
 pub mod util;

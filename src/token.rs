@@ -45,6 +45,50 @@ pub enum TokenKind {
     DoubleColon,
     #[token(";")]
     Semicolon,
+    #[token(",")]
+    Comma,
+
+    #[token("+!")]
+    PlusExclaim,
+
+    #[token("+")]
+    Plus,
+    #[token("-")]
+    Minus,
+    #[token("*")]
+    Asterisk,
+    #[token("/")]
+    Slash,
+    #[token("%")]
+    Percent,
+
+    #[token("=")]
+    Equal,
+    #[token("!")]
+    Exclaim,
+
+    #[token("==")]
+    DoubleEqual,
+    #[token("!=")]
+    ExclaimEqual,
+    #[token("<")]
+    Less,
+    #[token(">")]
+    Greater,
+    #[token("<=")]
+    LessEqual,
+    #[token(">=")]
+    GreaterEqual,
+
+    #[token("&&")]
+    DoubleAmp,
+    #[token("||")]
+    DoubleBar,
+
+    #[token("&")]
+    Amp,
+    #[token("&!")]
+    AmpExclaim,
 
     #[regex(r"\@[_a-zA-Z][_a-zA-Z0-9]*")]
     AtIdentifier,

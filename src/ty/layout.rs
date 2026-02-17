@@ -61,4 +61,18 @@ impl TyLayout {
     pub fn bytes(self) -> (u64, u64) {
         (self.size().bytes(), self.align().bytes())
     }
+    pub fn bytes_signed(self) -> (i64, i64) {
+        (self.size().bytes() as i64, self.align.bytes() as i64)
+    }
+
+    pub fn merge(self, other: Self) -> Self {
+        assert!(self.has_size());
+        assert!(other.has_size());
+        let align = self.align.bytes().max(other.align.bytes());
+        let mut size = self.size().bytes().max(other.size().bytes());
+        while size % align != 0 {
+            size += 1;
+        }
+        Self::new(size, align)
+    }
 }

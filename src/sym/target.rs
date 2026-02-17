@@ -1,8 +1,9 @@
-pub const LINUX_X64: Target = Target::Machine(Arch::X86_64, Os::Linux);
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
-    Machine(Arch, Os),
+    Hosted(Arch, Os),
+}
+impl Target {
+    pub const LINUX_X64: Self = Self::Hosted(Arch::X86_64, Os::Linux);
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]

@@ -1,73 +1,92 @@
-use std::ops::{Index, IndexMut};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
 
-use crate::{sym::target::Target, tys::Ty};
+use crate::{
+    sym::target::Target,
+    ty::{FunTy, Ty},
+};
 
 pub mod target;
 
 pub struct Sym {
-    target: Target,
-    funs: Vec<Fun>,
+    pub target: Target,
+
+    funs: RefCell<Vec<Rc<Fun>>>,
+    vars: RefCell<Vec<Rc<Var>>>,
 }
 impl Sym {
     pub fn new(target: Target) -> Self {
         Self {
             target,
-            funs: Vec::new(),
+            funs: RefCell::new(Vec::new()),
+            vars: RefCell::new(Vec::new()),
         }
     }
 
-    pub fn target(&self) -> Target {
-        self.target
+    pub fn add_fun(&self, name: String, ret_ty: Ty, is_entry: bool) -> Rc<Fun> {
+        let mut funs = self.funs.borrow_mut();
+        let id = funs.len();
+        let fun = Rc::new(Fun::new(id, name, ret_ty, is_entry));
+        funs.push(Rc::clone(&fun));
+        fun
     }
+    pub fn add_var(&self, name: String, ty: Ty, mutable: bool, fun: Rc<Fun>) -> Rc<Var> {
+        let mut vars = self.vars.borrow_mut();
+        let id = vars.len();
+        let var = Rc::new(Var::new(id, name, ty, mutable, Rc::downgrade(&fun)));
+        vars.push(Rc::clone(&var));
+        fun.vars.borrow_mut().push(Rc::clone(&var));
 
-    pub fn add_fun(&mut self, name: String, ret_ty: Ty) -> FunID {
-        let id = FunID(self.funs.len());
-        self.funs.push(Fun::new(id, name, ret_ty));
-        id
-    }
-}
-impl Index<FunID> for Sym {
-    type Output = Fun;
-    fn index(&self, index: FunID) -> &Self::Output {
-        &self.funs[index.0]
-    }
-}
-impl IndexMut<FunID> for Sym {
-    fn index_mut(&mut self, index: FunID) -> &mut Self::Output {
-        &mut self.funs[index.0]
+        var
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Fun {
-    id: FunID,
-    name: String,
-    ret_ty: Ty,
-    entry: bool,
+    pub id: usize,
+    pub name: String,
+    pub ret_ty: Ty,
+    pub is_entry: bool,
+    pub params: RefCell<Vec<Rc<Var>>>,
+    pub vars: RefCell<Vec<Rc<Var>>>,
 }
 impl Fun {
-    fn new(id: FunID, name: String, ret_ty: Ty) -> Self {
+    fn new(id: usize, name: String, ret_ty: Ty, is_entry: bool) -> Self {
         Self {
             id,
             name,
             ret_ty,
-            entry: false,
+            is_entry,
+            params: RefCell::new(Vec::new()),
+            vars: RefCell::new(Vec::new()),
         }
     }
 
-    pub fn id(&self) -> FunID {
-        self.id
-    }
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-    pub fn ret_ty(&self) -> Ty {
-        self.ret_ty
-    }
-
-    pub fn set_entry(&mut self) {
-        self.entry = true;
+    pub fn fun_ty(&self) -> FunTy {
+        let ret_ty = self.ret_ty.clone();
+        let param_tys = self.params.borrow().iter().map(|p| p.ty.clone()).collect();
+        FunTy::new(param_tys, ret_ty)
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FunID(usize);
+#[derive(Clone, Debug)]
+pub struct Var {
+    pub id: usize,
+    pub name: String,
+    pub ty: Ty,
+    pub mutable: bool,
+    pub fun: Weak<Fun>,
+}
+impl Var {
+    fn new(id: usize, name: String, ty: Ty, mutable: bool, fun: Weak<Fun>) -> Self {
+        Self {
+            id,
+            name,
+            ty,
+            mutable,
+            fun,
+        }
+    }
+}
