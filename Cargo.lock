@@ -12,8 +12,13 @@ checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 name = "cle"
 version = "0.1.0"
 dependencies = [
+ "eir",
  "logos",
 ]
+
+[[package]]
+name = "eir"
+version = "0.1.0"
 
 [[package]]
 name = "fnv"
