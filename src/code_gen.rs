@@ -64,6 +64,7 @@ impl<'a> CodeGen<'a> {
         self.builder.select_fun(start);
         self.builder.set_cc(CallConv::SysVEntry);
         let entry = self.builder.add_block();
+        self.builder.set_entry_point(entry);
         self.builder.select_block(entry);
 
         let ret = self.builder.call(entry_fid, ());
@@ -76,7 +77,7 @@ impl<'a> CodeGen<'a> {
         } else {
             self.builder.set(0i64)
         };
-        let code = self.builder.set(60);
+        let code = self.builder.set(60i64);
         self.builder.syscall_x64_linux(ETy::Void, code, [ret]);
     }
 
