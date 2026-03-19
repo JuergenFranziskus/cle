@@ -1,13 +1,17 @@
 use std::{cell::RefCell, rc::Rc};
 
+use eir::target::Target;
+
 use crate::ty::Ty;
 
 pub struct Sym {
+    pub target: Target,
     funs: RefCell<Vec<Rc<Fun>>>,
 }
 impl Sym {
-    pub fn new() -> Self {
+    pub fn new(target: Target) -> Self {
         Self {
+            target,
             funs: RefCell::new(Vec::new()),
         }
     }

@@ -1,3 +1,4 @@
+pub mod code_gen;
 pub mod etree;
 pub mod sym;
 pub mod ty;
