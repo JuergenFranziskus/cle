@@ -1,6 +1,6 @@
 use crate::{sym::Fun, ty::Ty};
 use std::rc::Rc;
-
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ETree {
     pub funs: Vec<FunDef>,
 }
@@ -10,11 +10,13 @@ impl ETree {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunDef {
     pub fun: Rc<Fun>,
     pub body: Expr,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expr {
     pub ty: Ty,
     pub vkind: VKind,
@@ -43,10 +45,21 @@ pub enum VKind {
     L(bool),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Error,
     CastNever(Box<Expr>),
     Unit,
     Block(Vec<Expr>, Box<Expr>),
     Int(i128),
+    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
 }

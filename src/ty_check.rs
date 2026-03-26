@@ -6,7 +6,7 @@ use crate::{
     ty::{IntTy, Ty},
 };
 use cle_parser::{
-    ast::{self, Ast, FileMember, IntEncoding, TyExpr, TyExprKind},
+    ast::{self, Ast, BinaryExpr, FileMember, IntEncoding, TyExpr, TyExprKind},
     span::Span,
 };
 
@@ -172,6 +172,51 @@ impl<'a> TyCheck<'a> {
                     kind: ExprKind::Block(statements, Box::new(value)),
                 }
             }
+            ast::ExprKind::Binary(BinaryExpr::Add, lhs, rhs) => {
+                self.check_arith_expr(expr.span, BinaryOp::Add, lhs, rhs, want_ty)
+            }
+            ast::ExprKind::Binary(BinaryExpr::Sub, lhs, rhs) => {
+                self.check_arith_expr(expr.span, BinaryOp::Sub, lhs, rhs, want_ty)
+            }
+            ast::ExprKind::Binary(BinaryExpr::Mul, lhs, rhs) => {
+                self.check_arith_expr(expr.span, BinaryOp::Mul, lhs, rhs, want_ty)
+            }
+            ast::ExprKind::Binary(BinaryExpr::Div, lhs, rhs) => {
+                self.check_arith_expr(expr.span, BinaryOp::Div, lhs, rhs, want_ty)
+            }
+            ast::ExprKind::Binary(BinaryExpr::Mod, lhs, rhs) => {
+                self.check_arith_expr(expr.span, BinaryOp::Mod, lhs, rhs, want_ty)
+            }
+        }
+    }
+    fn check_arith_expr(
+        &mut self,
+        span: Span,
+        op: BinaryOp,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        want_ty: Option<&Ty>,
+    ) -> Expr {
+        let a = self.check_to_rvalue(lhs, want_ty);
+        let b = self.check_and_coerce(rhs, Some(&a.ty));
+
+        let ty = match (&a.ty, &b.ty) {
+            (&Ty::Int(at), Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Int(at),
+            (Ty::Never, Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Never,
+            (Ty::Error, Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Error,
+            _ => {
+                let at = self.format_ty(&a.ty);
+                let bt = self.format_ty(&b.ty);
+                self.err(span, format!("cannot add \"{at}\" and \"{bt}\""));
+
+                Ty::Error
+            }
+        };
+
+        Expr {
+            ty,
+            vkind: VKind::R,
+            kind: ExprKind::Binary(op, Box::new(a), Box::new(b)),
         }
     }
 

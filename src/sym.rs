@@ -4,6 +4,7 @@ use eir::target::Target;
 
 use crate::ty::Ty;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sym {
     pub target: Target,
     funs: RefCell<Vec<Rc<Fun>>>,
@@ -24,6 +25,7 @@ impl Sym {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fun {
     pub id: usize,
     pub name: String,

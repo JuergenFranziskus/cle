@@ -6,8 +6,8 @@ use pest_derive::Parser;
 
 use crate::{
     ast::{
-        Ast, Expr, ExprKind, FileMember, FunDef, IntEncoding, IntLiteral, IntSuffix, TyExpr,
-        TyExprKind,
+        Ast, BinaryExpr, Expr, ExprKind, FileMember, FunDef, IntEncoding, IntLiteral, IntSuffix,
+        TyExpr, TyExprKind,
     },
     span::Span,
 };
@@ -97,10 +97,44 @@ fn make_expr(pair: Pair<Rule>) -> Expr {
 
             ExprKind::Block { statements, value }
         }
+        Rule::add_expr => {
+            let inner = pair.into_inner();
+            return extract_binary_expr(inner, |op| match op {
+                "+" => BinaryExpr::Add,
+                "-" => BinaryExpr::Sub,
+                _ => unreachable!(),
+            });
+        }
+        Rule::mul_expr => {
+            let inner = pair.into_inner();
+            return extract_binary_expr(inner, |op| match op {
+                "*" => BinaryExpr::Mul,
+                "/" => BinaryExpr::Div,
+                "%" => BinaryExpr::Mod,
+                _ => unreachable!(),
+            });
+        }
         _ => unreachable!(),
     };
 
     Expr { span, kind }
+}
+fn extract_binary_expr(mut inner: Pairs<Rule>, make_op: fn(&str) -> BinaryExpr) -> Expr {
+    let mut lhs = make_expr(inner.next().unwrap());
+
+    loop {
+        let Some(op) = inner.next() else { break };
+        let right = inner.next().unwrap();
+        let rhs = make_expr(right);
+        let op = make_op(op.as_str());
+
+        lhs = Expr {
+            span: Span::merge(lhs.span, rhs.span),
+            kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+        }
+    }
+
+    return lhs;
 }
 fn make_int(pair: Pair<Rule>) -> IntLiteral {
     assert_eq!(pair.as_rule(), Rule::int);

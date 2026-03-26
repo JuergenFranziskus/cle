@@ -37,9 +37,9 @@ fn main() -> Result<(), ()> {
     let mut module = Module::new(TARGET);
     CodeGen::new(Rc::clone(&sym), &mut module).gen_code(&etree);
 
-    println!("--------------------------------------------------------");
+    println!("-----------------------------------------------------------------------------------");
     Printer::new(stdout(), &module).print().unwrap();
-    println!("--------------------------------------------------------");
+    println!("-----------------------------------------------------------------------------------");
 
     let nasm_file = std::fs::File::create("target/main.nasm").unwrap();
     let splitter = Splitter {
@@ -47,7 +47,7 @@ fn main() -> Result<(), ()> {
         b: stdout(),
     };
     CodeGenX86_64::new(splitter, &module).gen_code().unwrap();
-    println!("--------------------------------------------------------");
+    println!("-----------------------------------------------------------------------------------");
     println!("Running nasm");
     let status = Command::new("nasm")
         .arg("-felf64")
@@ -74,9 +74,9 @@ fn main() -> Result<(), ()> {
     }
 
     println!("Compilation and linking successful. Running generated program:");
-    println!("--------------------------------------------------------");
+    println!("-----------------------------------------------------------------------------------");
     let status = Command::new("./target/main").status().unwrap();
-    println!("--------------------------------------------------------");
+    println!("-----------------------------------------------------------------------------------");
 
     if let Some(code) = status.code() {
         println!("Exited with code {code}");

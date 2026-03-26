@@ -12,7 +12,7 @@ use eir::{
 };
 
 use crate::{
-    etree::{ETree, Expr, ExprKind, FunDef},
+    etree::{BinaryOp, ETree, Expr, ExprKind, FunDef},
     sym::Sym,
     ty::{IntTy, Ty},
 };
@@ -119,7 +119,99 @@ impl<'a> CodeGen<'a> {
                 }
                 self.gen_expr(value)
             }
+            ExprKind::Binary(BinaryOp::Add, a, b) => {
+                self.gen_arith_expr(a, b, |s, a, b| s.builder.add(a, b))
+            }
+            ExprKind::Binary(BinaryOp::Sub, a, b) => {
+                self.gen_arith_expr(a, b, |s, a, b| s.builder.sub(a, b))
+            }
+            ExprKind::Binary(BinaryOp::Mul, a, b) => {
+                self.gen_arith_expr(a, b, |s, a, b| s.builder.mul(a, b))
+            }
+            ExprKind::Binary(BinaryOp::Div, a, b) => self.gen_div_expr(a, b),
+            ExprKind::Binary(BinaryOp::Mod, a, b) => self.gen_mod_expr(a, b),
+            or => todo!("cannot compile {or:?}"),
         }
+    }
+    fn gen_arith_expr(
+        &mut self,
+        a: &Expr,
+        b: &Expr,
+        make: fn(&mut Self, RegID, RegID) -> RegID,
+    ) -> RegID {
+        let l = self.gen_expr(a);
+        let r = self.gen_expr(b);
+
+        if a.ty.is_never() || b.ty.is_never() {
+            return self.make_never_value();
+        }
+
+        let at = a.ty.as_int();
+        let bt = b.ty.as_int();
+
+        let r = self.convert_int(r, bt, at);
+
+        make(self, l, r)
+    }
+    fn gen_div_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+        let l = self.gen_expr(a);
+        let r = self.gen_expr(b);
+
+        if a.ty.is_never() || b.ty.is_never() {
+            return self.make_never_value();
+        }
+
+        let at = a.ty.as_int();
+        let bt = b.ty.as_int();
+
+        let r = self.convert_int(r, bt, at);
+
+        if at.signed {
+            self.builder.idiv(l, r)
+        } else {
+            self.builder.udiv(l, r)
+        }
+    }
+    fn gen_mod_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+        let l = self.gen_expr(a);
+        let r = self.gen_expr(b);
+
+        if a.ty.is_never() || b.ty.is_never() {
+            return self.make_never_value();
+        }
+
+        let at = a.ty.as_int();
+        let bt = b.ty.as_int();
+
+        let r = self.convert_int(r, bt, at);
+
+        if at.signed {
+            self.builder.imod(l, r)
+        } else {
+            self.builder.umod(l, r)
+        }
+    }
+    fn convert_int(&mut self, r: RegID, from: IntTy, to: IntTy) -> RegID {
+        let at = to;
+        let bt = from;
+
+        let aet = self.make_ir_int_ty(at);
+
+        let r = if self.int_rank(at) > self.int_rank(bt) {
+            if bt.signed {
+                self.builder.sext(aet, r)
+            } else {
+                self.builder.zext(aet, r)
+            }
+        } else if self.int_rank(at) < self.int_rank(bt) {
+            self.builder.trunc(aet, r)
+        } else {
+            r
+        };
+        r
+    }
+    fn make_never_value(&mut self) -> RegID {
+        self.builder.set_poison(ETy::Void)
     }
 
     fn make_ir_ty(&self, ty: &Ty) -> ETy {
@@ -139,6 +231,14 @@ impl<'a> CodeGen<'a> {
             (Target::LINUX_X64, IntTy::USIZE | IntTy::ISIZE | IntTy::UPTR | IntTy::IPTR) => {
                 ITy::I64
             }
+        }
+    }
+    fn int_rank(&self, int: IntTy) -> u8 {
+        match self.make_ir_int_ty(int) {
+            ITy::I8 => 1,
+            ITy::I16 => 2,
+            ITy::I32 => 3,
+            ITy::I64 => 4,
         }
     }
 }

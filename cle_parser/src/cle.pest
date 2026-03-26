@@ -5,7 +5,11 @@ file_member = { fun_def }
 fun_def = { ident ~ "::" ~ "fun" ~ "(" ~ ")" ~ ty_expr? ~ block_expr }
 
 
-expr = { leaf_expr }
+expr = { mul_expr }
+mul_expr = { add_expr ~ (mul_op ~ add_expr)* }
+mul_op = { "*" | "/" | "%" }
+add_expr = { leaf_expr ~ (add_op ~ leaf_expr)* }
+add_op = { "+" | "-" }
 leaf_expr = {
     | block_expr
     | int

@@ -32,6 +32,16 @@ pub enum ExprKind {
         statements: Vec<Expr>,
         value: Option<Box<Expr>>,
     },
+    Binary(BinaryExpr, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BinaryExpr {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
