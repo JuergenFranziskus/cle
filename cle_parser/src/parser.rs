@@ -114,6 +114,14 @@ fn make_expr(pair: Pair<Rule>) -> Expr {
                 _ => unreachable!(),
             });
         }
+        Rule::print_expr => {
+            let value = make_expr(pair.into_inner().next().unwrap());
+            ExprKind::Print(Box::new(value))
+        }
+        Rule::println_expr => {
+            let value = make_expr(pair.into_inner().next().unwrap());
+            ExprKind::Println(Box::new(value))
+        }
         _ => unreachable!(),
     };
 

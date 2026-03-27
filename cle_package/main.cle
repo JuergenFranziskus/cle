@@ -1,3 +1,3 @@
-main :: fun() i32 {
-    0
+main :: fun() {
+    @println 0;
 }

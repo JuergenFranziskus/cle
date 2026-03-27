@@ -53,6 +53,8 @@ pub enum ExprKind {
     Block(Vec<Expr>, Box<Expr>),
     Int(i128),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    Print(Box<Expr>),
+    Println(Box<Expr>),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]

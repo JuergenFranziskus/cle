@@ -4,6 +4,7 @@ use eir::{
     frontend::{
         builder::{Builder, Value},
         function::{CallConv, FunID},
+        global::GlobalID,
         module::Module,
         register::RegID,
         types::{ITy, Ty as ETy},
@@ -21,6 +22,8 @@ pub struct CodeGen<'a> {
     sym: Rc<Sym>,
     builder: Builder<'a>,
     funs: HashMap<usize, FunID>,
+    newline: Option<GlobalID>,
+    print_buffer: Option<GlobalID>,
 }
 impl<'a> CodeGen<'a> {
     pub fn new(sym: Rc<Sym>, module: &'a mut Module) -> Self {
@@ -28,13 +31,27 @@ impl<'a> CodeGen<'a> {
             sym,
             builder: Builder::new(module),
             funs: HashMap::new(),
+            newline: None,
+            print_buffer: None,
         }
     }
 
     pub fn gen_code(&mut self, etree: &ETree) {
+        self.init_globals();
         self.register_funs(etree);
         self.gen_funs(etree);
         self.gen_entry_point(etree);
+    }
+    fn init_globals(&mut self) {
+        let array = self.builder.create_arr_ty(ITy::I8, 1);
+        let newline = self.builder.create_global("_CLEglobal_newline", array);
+        self.builder.set_global_initialized(newline, false, "\n");
+        self.newline = Some(newline);
+
+        let array = self.builder.create_arr_ty(ITy::I8, 32);
+        let buffer = self.builder.create_global("_CLEglobal_print_buffer", array);
+        self.builder.set_global_uninitialized(buffer, false);
+        self.print_buffer = Some(buffer);
     }
     fn register_funs(&mut self, etree: &ETree) {
         for fun in &etree.funs {
@@ -130,6 +147,8 @@ impl<'a> CodeGen<'a> {
             }
             ExprKind::Binary(BinaryOp::Div, a, b) => self.gen_div_expr(a, b),
             ExprKind::Binary(BinaryOp::Mod, a, b) => self.gen_mod_expr(a, b),
+            ExprKind::Print(a) => self.gen_print_expr(a),
+            ExprKind::Println(a) => self.gen_println_expr(a),
             or => todo!("cannot compile {or:?}"),
         }
     }
@@ -190,6 +209,110 @@ impl<'a> CodeGen<'a> {
         } else {
             self.builder.umod(l, r)
         }
+    }
+    fn gen_print_expr(&mut self, a: &Expr) -> RegID {
+        let value = self.gen_expr(a);
+        match a.ty {
+            Ty::Int(ty) => self.print_int(value, ty),
+            _ => todo!(),
+        }
+
+        self.builder.set(())
+    }
+    fn print_int(&mut self, a: RegID, ty: IntTy) {
+        let size = 32;
+        let aty = self.builder[a].ty.as_int();
+        let a = if aty == ITy::I64 {
+            a
+        } else if ty.signed {
+            self.builder.sext(ITy::I64, a)
+        } else {
+            self.builder.zext(ITy::I64, a)
+        };
+
+        let buffer = self.print_buffer.unwrap();
+        let buffer = self.builder.set_global_ptr(buffer);
+        let buff_ptr = self.builder.index_array(buffer, ITy::I8, size);
+        let count = self.builder.set(0u64);
+
+        let abs_a = if ty.signed {
+            let is_neg = self.builder.test_l(a, 0i64);
+            let neg = self.builder.neg(a);
+            let abs = self.builder.select(is_neg, neg, a);
+            abs
+        } else {
+            a
+        };
+
+        let gen_digits = self.builder.add_block();
+        let end = self.builder.add_block();
+
+        self.builder.jump((gen_digits, [abs_a, buff_ptr, count]));
+
+        self.builder.select_block(gen_digits);
+        let remain = self.builder.add_new_block_param(ITy::I64);
+        let buff_ptr = self.builder.add_new_block_param(ETy::Ptr);
+        let count = self.builder.add_new_block_param(ITy::I64);
+        let q = self.builder.udiv(remain, 10u64);
+        let r = self.builder.umod(remain, 10u64);
+        let r = self.builder.trunc(ITy::I8, r);
+        let digit = self.builder.add(r, b'0');
+        let buff_ptr = self.builder.index_array(buff_ptr, ITy::I8, -1i64);
+        self.builder.store(buff_ptr, digit);
+        let count = self.builder.add(count, 1u64);
+        let is_done = self.builder.test_eq(q, 0u64);
+        self.builder.branch(
+            is_done,
+            (end, [buff_ptr, count]),
+            (gen_digits, [q, buff_ptr, count]),
+        );
+
+        self.builder.select_block(end);
+        let buff_ptr = self.builder.add_new_block_param(ETy::Ptr);
+        let count = self.builder.add_new_block_param(ITy::I64);
+        let (buff_ptr, count) = if ty.signed {
+            let set_minus = self.builder.add_block();
+            let end = self.builder.add_block();
+            let is_neg = self.builder.test_l(a, 0i64);
+            self.builder
+                .branch(is_neg, set_minus, (end, [buff_ptr, count]));
+
+            self.builder.select_block(set_minus);
+            let buff_ptr = self.builder.index_array(buff_ptr, ITy::I8, -1i64);
+            let count = self.builder.add(count, 1u64);
+            self.builder.store(buff_ptr, b'-');
+            self.builder.jump((end, [buff_ptr, count]));
+
+            self.builder.select_block(end);
+            let buff_ptr = self.builder.add_new_block_param(ETy::Ptr);
+            let count = self.builder.add_new_block_param(ITy::I64);
+            (buff_ptr, count)
+        } else {
+            (buff_ptr, count)
+        };
+
+        assert_eq!(self.sym.target, Target::LINUX_X64); // just handle this one for now
+        let stdout = self.builder.set(1u64);
+        let write = self.builder.set(1u64);
+
+        self.builder
+            .syscall_x64_linux(ITy::I64, write, [stdout, buff_ptr, count]);
+    }
+    fn gen_println_expr(&mut self, a: &Expr) -> RegID {
+        let ret = self.gen_print_expr(a);
+
+        assert_eq!(self.sym.target, Target::LINUX_X64); // just handle this one for now
+
+        let newline = self.newline.unwrap();
+        let newline = self.builder.set_global_ptr(newline);
+        let stdout = self.builder.set(1u64);
+        let len = self.builder.set(1u64);
+        let write = self.builder.set(1u64);
+
+        self.builder
+            .syscall_x64_linux(ITy::I64, write, [stdout, newline, len]);
+
+        ret
     }
     fn convert_int(&mut self, r: RegID, from: IntTy, to: IntTy) -> RegID {
         let at = to;

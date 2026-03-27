@@ -11,12 +11,15 @@ mul_op = { "*" | "/" | "%" }
 add_expr = { leaf_expr ~ (add_op ~ leaf_expr)* }
 add_op = { "+" | "-" }
 leaf_expr = {
+    | print_expr
+    | println_expr
     | block_expr
     | int
 }
 block_expr = { "{" ~ block_statements ~ expr? ~ "}" }
 block_statements = { (expr ~ ";")* }
-
+print_expr = { "@print" ~ expr }
+println_expr = { "@println" ~ expr }
 
 ty_expr = { leaf_ty_expr }
 leaf_ty_expr = { ident }

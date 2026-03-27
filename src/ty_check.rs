@@ -187,6 +187,12 @@ impl<'a> TyCheck<'a> {
             ast::ExprKind::Binary(BinaryExpr::Mod, lhs, rhs) => {
                 self.check_arith_expr(expr.span, BinaryOp::Mod, lhs, rhs, want_ty)
             }
+            ast::ExprKind::Print(value) => {
+                self.check_print_expr(value, |v| ExprKind::Print(Box::new(v)))
+            }
+            ast::ExprKind::Println(value) => {
+                self.check_print_expr(value, |v| ExprKind::Println(Box::new(v)))
+            }
         }
     }
     fn check_arith_expr(
@@ -217,6 +223,26 @@ impl<'a> TyCheck<'a> {
             ty,
             vkind: VKind::R,
             kind: ExprKind::Binary(op, Box::new(a), Box::new(b)),
+        }
+    }
+    fn check_print_expr(&mut self, value: &ast::Expr, make: fn(Expr) -> ExprKind) -> Expr {
+        let a = self.check_to_rvalue(value, None);
+
+        match a.ty {
+            Ty::Error => (),
+            Ty::Never => (),
+            Ty::Unit => (),
+            Ty::Int(_) => (),
+            _ => {
+                let ty = self.format_ty(&a.ty);
+                self.err(value.span, format!("cannot print value of type \"{ty}\""));
+            }
+        }
+
+        Expr {
+            ty: Ty::Unit,
+            vkind: VKind::R,
+            kind: make(a),
         }
     }
 

@@ -33,6 +33,8 @@ pub enum ExprKind {
         value: Option<Box<Expr>>,
     },
     Binary(BinaryExpr, Box<Expr>, Box<Expr>),
+    Print(Box<Expr>),
+    Println(Box<Expr>),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
