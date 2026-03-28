@@ -35,6 +35,8 @@ pub enum ExprKind {
     Binary(BinaryExpr, Box<Expr>, Box<Expr>),
     Print(Box<Expr>),
     Println(Box<Expr>),
+    Declaration(bool, Span, Option<TyExpr>),
+    Name,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -44,6 +46,7 @@ pub enum BinaryExpr {
     Mul,
     Div,
     Mod,
+    Assign,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

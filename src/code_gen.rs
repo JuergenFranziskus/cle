@@ -6,7 +6,7 @@ use eir::{
         function::{CallConv, FunID},
         global::GlobalID,
         module::Module,
-        register::RegID,
+        register::{RegID, VarID},
         types::{ITy, Ty as ETy},
     },
     target::Target,
@@ -14,7 +14,7 @@ use eir::{
 
 use crate::{
     etree::{BinaryOp, ETree, Expr, ExprKind, FunDef},
-    sym::Sym,
+    sym::{Sym, Var},
     ty::{IntTy, Ty},
 };
 
@@ -24,6 +24,7 @@ pub struct CodeGen<'a> {
     funs: HashMap<usize, FunID>,
     newline: Option<GlobalID>,
     print_buffer: Option<GlobalID>,
+    vars: HashMap<usize, VarID>,
 }
 impl<'a> CodeGen<'a> {
     pub fn new(sym: Rc<Sym>, module: &'a mut Module) -> Self {
@@ -33,6 +34,7 @@ impl<'a> CodeGen<'a> {
             funs: HashMap::new(),
             newline: None,
             print_buffer: None,
+            vars: HashMap::new(),
         }
     }
 
@@ -99,15 +101,28 @@ impl<'a> CodeGen<'a> {
     }
 
     fn gen_fun(&mut self, fun: &FunDef) {
+        self.vars.clear();
+
         let fid = self.funs[&fun.fun.id];
         self.builder.select_fun(fid);
         self.builder.set_cc(CallConv::Simple);
+
+        self.register_vars(fun);
+
         let entry = self.builder.add_block();
         self.builder.set_entry_point(entry);
         self.builder.select_block(entry);
 
         let value = self.gen_expr(&fun.body);
         self.builder.ret(value);
+    }
+    fn register_vars(&mut self, fun: &FunDef) {
+        let vars = fun.fun.vars();
+        for var in vars.iter() {
+            let ty = self.make_ir_ty(&var.ty);
+            let vid = self.builder.add_var(ty);
+            self.vars.insert(var.id, vid);
+        }
     }
 
     fn gen_expr(&mut self, expr: &Expr) -> RegID {
@@ -149,6 +164,9 @@ impl<'a> CodeGen<'a> {
             ExprKind::Binary(BinaryOp::Mod, a, b) => self.gen_mod_expr(a, b),
             ExprKind::Print(a) => self.gen_print_expr(a),
             ExprKind::Println(a) => self.gen_println_expr(a),
+            ExprKind::Var(var) => self.gen_var_expr(var),
+            ExprKind::Binary(BinaryOp::Assign, a, b) => self.gen_assign_expr(a, b),
+            ExprKind::MakeRValue(a) => self.gen_make_rvalue_expr(a),
             or => todo!("cannot compile {or:?}"),
         }
     }
@@ -335,6 +353,23 @@ impl<'a> CodeGen<'a> {
     }
     fn make_never_value(&mut self) -> RegID {
         self.builder.set_poison(ETy::Void)
+    }
+    fn gen_var_expr(&mut self, var: &Var) -> RegID {
+        let vid = self.vars[&var.id];
+        self.builder.set_var_ptr(vid)
+    }
+    fn gen_assign_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+        let ptr = self.gen_expr(a);
+        let value = self.gen_expr(b);
+
+        self.builder.store(ptr, value);
+
+        self.builder.set(())
+    }
+    fn gen_make_rvalue_expr(&mut self, a: &Expr) -> RegID {
+        let ptr = self.gen_expr(a);
+        let ty = self.make_ir_ty(&a.ty);
+        self.builder.load(ty, ptr)
     }
 
     fn make_ir_ty(&self, ty: &Ty) -> ETy {

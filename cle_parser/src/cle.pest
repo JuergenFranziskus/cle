@@ -5,21 +5,28 @@ file_member = { fun_def }
 fun_def = { ident ~ "::" ~ "fun" ~ "(" ~ ")" ~ ty_expr? ~ block_expr }
 
 
-expr = { mul_expr }
-mul_expr = { add_expr ~ (mul_op ~ add_expr)* }
-mul_op = { "*" | "/" | "%" }
-add_expr = { leaf_expr ~ (add_op ~ leaf_expr)* }
+expr = { assign_expr }
+assign_expr = { add_expr ~ (assign_op ~ add_expr)? }
+assign_op = { "=" }
+add_expr = { mul_expr ~ (add_op ~ mul_expr)* }
 add_op = { "+" | "-" }
+mul_expr = { leaf_expr ~ (mul_op ~ leaf_expr)* }
+mul_op = { "*" | "/" | "%" }
 leaf_expr = {
-    | print_expr
     | println_expr
+    | print_expr
     | block_expr
+    | decl_expr
+    | ident
     | int
 }
 block_expr = { "{" ~ block_statements ~ expr? ~ "}" }
 block_statements = { (expr ~ ";")* }
 print_expr = { "@print" ~ expr }
 println_expr = { "@println" ~ expr }
+decl_expr = { decl_op ~ ident ~ ty_expr? }
+decl_op = { "/" | "|" }
+
 
 ty_expr = { leaf_ty_expr }
 leaf_ty_expr = { ident }

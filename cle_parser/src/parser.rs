@@ -19,6 +19,7 @@ pub struct CleParser;
 pub fn parse(src: &str, print: bool) -> Result<Ast, pest::error::Error<Rule>> {
     let mut pairs = CleParser::parse(Rule::file, src)?;
     if print {
+        println!();
         print_pairs(pairs.clone(), "");
     }
     let file = pairs.next().unwrap();
@@ -121,6 +122,37 @@ fn make_expr(pair: Pair<Rule>) -> Expr {
         Rule::println_expr => {
             let value = make_expr(pair.into_inner().next().unwrap());
             ExprKind::Println(Box::new(value))
+        }
+        Rule::decl_expr => {
+            let mut inner = pair.into_inner();
+            let op = inner.next().unwrap();
+            let name = inner.next().unwrap();
+
+            let mutable = match op.as_str() {
+                "/" => false,
+                "|" => true,
+                _ => unreachable!(),
+            };
+            let name = make_span(&name);
+            let ty = inner.next().map(|p| make_ty_expr(p));
+
+            ExprKind::Declaration(mutable, name, ty)
+        }
+        Rule::ident => ExprKind::Name,
+        Rule::assign_expr => {
+            let mut inner = pair.into_inner();
+            let lhs = make_expr(inner.next().unwrap());
+
+            if let Some(op) = inner.next() {
+                let rhs = make_expr(inner.next().unwrap());
+                let op = match op.as_str() {
+                    "=" => BinaryExpr::Assign,
+                    _ => unreachable!(),
+                };
+                ExprKind::Binary(op, Box::new(lhs), Box::new(rhs))
+            } else {
+                return lhs;
+            }
         }
         _ => unreachable!(),
     };

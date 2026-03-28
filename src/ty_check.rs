@@ -1,8 +1,8 @@
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use crate::{
     etree::*,
-    sym::Sym,
+    sym::{Fun, Sym, Var},
     ty::{IntTy, Ty},
 };
 use cle_parser::{
@@ -15,6 +15,9 @@ pub struct TyCheck<'a> {
     sym: Rc<Sym>,
     etree: ETree,
     errors: Vec<TyErr>,
+
+    in_fun: Option<Rc<Fun>>,
+    scopes: Vec<Scope>,
 }
 impl<'a> TyCheck<'a> {
     pub fn new(src: &'a str, sym: Rc<Sym>) -> Self {
@@ -23,33 +26,56 @@ impl<'a> TyCheck<'a> {
             sym,
             etree: ETree::new(),
             errors: Vec::new(),
+
+            in_fun: None,
+            scopes: Vec::new(),
         }
     }
 
     pub fn check(mut self, ast: &Ast) -> (ETree, Vec<TyErr>) {
+        self.enter_scope();
+        let funs = self.register_funs(ast);
+
         for member in &ast.members {
             match member {
-                FileMember::Fun(fun) => {
-                    let fun = self.check_fun_def(fun);
-                    self.etree.funs.push(fun);
-                }
+                FileMember::Fun(_) => (),
             }
+        }
+
+        for (fundef, fun) in funs {
+            let fun = self.check_fun_def(fundef, fun);
+            self.etree.funs.push(fun);
         }
 
         (self.etree, self.errors)
     }
+    fn register_funs<'b>(&mut self, ast: &'b Ast) -> Vec<(&'b ast::FunDef, Rc<Fun>)> {
+        let mut funs = Vec::new();
 
-    fn check_fun_def(&mut self, fun_def: &ast::FunDef) -> FunDef {
-        let name = self.src[fun_def.name].to_string();
-        let ret_ty = fun_def
-            .ret_ty
-            .as_ref()
-            .map(|t| self.check_ty_expr(t))
-            .unwrap_or(Ty::Unit);
-        let fun = self.sym.add_fun(name, ret_ty.clone());
-        let body = self.check_and_coerce(&fun_def.body, Some(&ret_ty));
+        for member in &ast.members {
+            let FileMember::Fun(def) = member else {
+                continue;
+            };
+            let name = self.src[def.name].to_string();
+            let ret_ty = def
+                .ret_ty
+                .as_ref()
+                .map(|t| self.check_ty_expr(t))
+                .unwrap_or(Ty::Unit);
+            let fun = self.sym.add_fun(name.clone(), ret_ty);
+            funs.push((def, Rc::clone(&fun)));
+            self.add_symbol(name, fun);
+        }
 
-        if body.ty != ret_ty {
+        funs
+    }
+    fn check_fun_def(&mut self, fun_def: &ast::FunDef, fun: Rc<Fun>) -> FunDef {
+        let ret_ty = &fun.ret_ty;
+        self.in_fun = Some(Rc::clone(&fun));
+        self.enter_scope();
+
+        let body = self.check_and_coerce(&fun_def.body, Some(ret_ty));
+        if &body.ty != ret_ty {
             let should = self.format_ty(&ret_ty);
             let is = self.format_ty(&body.ty);
             let span = fun_def.body.span;
@@ -61,18 +87,33 @@ impl<'a> TyCheck<'a> {
             );
         }
 
+        self.exit_scope();
+        self.in_fun = None;
+
         FunDef { fun, body }
     }
 
-    fn make_rvalue(&mut self, expr: Expr) -> Expr {
+    fn make_rvalue(&mut self, span: Span, expr: Expr) -> Expr {
         if expr.vkind == VKind::R {
             expr
         } else {
-            todo!()
+            if !expr.ty.has_size() {
+                let ty = self.format_ty(&expr.ty);
+                self.err(
+                    span,
+                    format!("cannot make rvalue of expression of type \"{ty}\""),
+                );
+            }
+
+            Expr {
+                ty: expr.ty.clone(),
+                vkind: VKind::R,
+                kind: ExprKind::MakeRValue(Box::new(expr)),
+            }
         }
     }
-    fn coerce(&mut self, expr: Expr, want_ty: Option<&Ty>) -> Expr {
-        let expr = self.make_rvalue(expr);
+    fn coerce(&mut self, span: Span, expr: Expr, want_ty: Option<&Ty>) -> Expr {
+        let expr = self.make_rvalue(span, expr);
         let Some(want) = want_ty else { return expr };
         if &expr.ty == want {
             expr
@@ -88,11 +129,11 @@ impl<'a> TyCheck<'a> {
     }
     fn check_and_coerce(&mut self, expr: &ast::Expr, want_ty: Option<&Ty>) -> Expr {
         let e = self.check_expr(expr, want_ty);
-        self.coerce(e, want_ty)
+        self.coerce(expr.span, e, want_ty)
     }
     fn check_to_rvalue(&mut self, expr: &ast::Expr, want_ty: Option<&Ty>) -> Expr {
         let e = self.check_expr(expr, want_ty);
-        self.make_rvalue(e)
+        self.make_rvalue(expr.span, e)
     }
     fn check_expr(&mut self, expr: &ast::Expr, want_ty: Option<&Ty>) -> Expr {
         match &expr.kind {
@@ -158,6 +199,7 @@ impl<'a> TyCheck<'a> {
                 }
             }
             ast::ExprKind::Block { statements, value } => {
+                self.enter_scope();
                 let statements = statements
                     .iter()
                     .map(|s| self.check_expr(s, None))
@@ -166,6 +208,7 @@ impl<'a> TyCheck<'a> {
                     .as_ref()
                     .map(|e| self.check_and_coerce(e, want_ty))
                     .unwrap_or(Expr::unit());
+                self.exit_scope();
                 Expr {
                     ty: value.ty.clone(),
                     vkind: VKind::R,
@@ -193,6 +236,14 @@ impl<'a> TyCheck<'a> {
             ast::ExprKind::Println(value) => {
                 self.check_print_expr(value, |v| ExprKind::Println(Box::new(v)))
             }
+            &ast::ExprKind::Declaration(mutable, name, ref ty) => {
+                self.check_decl_expr(mutable, name, ty.as_ref(), want_ty)
+            }
+            ast::ExprKind::Name => self.check_name_expr(expr.span, want_ty),
+            ast::ExprKind::Binary(BinaryExpr::Assign, lhs, rhs) => {
+                self.check_assign_expr(expr.span, lhs, rhs)
+            }
+            _ => todo!(),
         }
     }
     fn check_arith_expr(
@@ -245,6 +296,108 @@ impl<'a> TyCheck<'a> {
             kind: make(a),
         }
     }
+    fn check_decl_expr(
+        &mut self,
+        mutable: bool,
+        name: Span,
+        ty: Option<&TyExpr>,
+        want_ty: Option<&Ty>,
+    ) -> Expr {
+        let name_src = self.src[name].to_string();
+        let ty = ty
+            .map(|t| self.check_ty_expr(t))
+            .or_else(|| want_ty.cloned());
+        if ty.is_none() {
+            self.err(name, "cannot infer type for declaration".into());
+        }
+        let ty = ty.unwrap_or(Ty::Error);
+
+        if !ty.has_size() {
+            let ty = self.format_ty(&ty);
+            self.err(
+                name,
+                format!("variable cannot have unsized type; type \"{ty}\" is unsized"),
+            )
+        }
+
+        let var = self.sym.add_var(
+            self.in_fun.as_ref().unwrap(),
+            name_src.clone(),
+            ty.clone(),
+            mutable,
+        );
+        self.add_symbol(name_src, Rc::clone(&var));
+
+        Expr {
+            ty,
+            vkind: VKind::L(true),
+            kind: ExprKind::Var(var),
+        }
+    }
+    fn check_name_expr(&mut self, span: Span, _want_ty: Option<&Ty>) -> Expr {
+        let name = self.src[span].to_string();
+        let symbol = self.find_symbol(&name);
+        let Some(symbol) = symbol else {
+            self.err(span, "could not resolve identifier".to_string());
+            return Expr::error();
+        };
+
+        match symbol {
+            Symbol::Fun(_fun) => todo!(),
+            Symbol::Var(var) => {
+                let ty = var.ty.clone();
+                let mutable = var.mutable;
+
+                Expr {
+                    ty,
+                    vkind: VKind::L(mutable),
+                    kind: ExprKind::Var(var),
+                }
+            }
+        }
+    }
+    fn check_assign_expr(&mut self, span: Span, lhs: &ast::Expr, rhs: &ast::Expr) -> Expr {
+        let (a, b) = if let ast::ExprKind::Declaration(_, _, None) = &lhs.kind {
+            let b = self.check_to_rvalue(rhs, None);
+            let a = self.check_expr(lhs, Some(&b.ty));
+            (a, b)
+        } else {
+            let a = self.check_expr(lhs, None);
+            let b = self.check_and_coerce(rhs, Some(&a.ty));
+            (a, b)
+        };
+
+        if a.ty != b.ty {
+            let aty = self.format_ty(&a.ty);
+            let bty = self.format_ty(&b.ty);
+            self.err(
+                span,
+                format!("cannot assign value of type \"{bty}\" to lvalue of type \"{aty}\""),
+            );
+        }
+
+        if !a.ty.has_size() {
+            self.err(span, format!("cannot assign to lvalue of unsized type"));
+        }
+
+        match a.vkind {
+            VKind::R => self.err(
+                lhs.span,
+                "left hand side of assignment expression must be an lvalue".to_string(),
+            ),
+            VKind::L(false) => self.err(
+                lhs.span,
+                "left hand side of assignment expression must be mutable".to_string(),
+            ),
+            VKind::L(true) => (),
+        }
+
+        Expr {
+            ty: Ty::Unit,
+            vkind: VKind::R,
+            kind: ExprKind::Binary(BinaryOp::Assign, Box::new(a), Box::new(b)),
+        }
+    }
 
     fn check_ty_expr(&mut self, ty_expr: &TyExpr) -> Ty {
         match ty_expr.kind {
@@ -283,10 +436,57 @@ impl<'a> TyCheck<'a> {
     fn err(&mut self, span: Span, message: String) {
         self.errors.push(TyErr { span, message })
     }
+
+    fn enter_scope(&mut self) {
+        self.scopes.push(Scope::new());
+    }
+    fn exit_scope(&mut self) {
+        self.scopes.pop();
+    }
+    fn add_symbol(&mut self, name: String, symbol: impl Into<Symbol>) {
+        let scope = self.scopes.last_mut().unwrap();
+        scope.symbols.insert(name, symbol.into());
+    }
+    fn find_symbol(&mut self, name: &str) -> Option<Symbol> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(sym) = scope.symbols.get(name) {
+                return Some(sym.clone());
+            }
+        }
+
+        None
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct TyErr {
     pub span: Span,
     pub message: String,
+}
+
+struct Scope {
+    symbols: HashMap<String, Symbol>,
+}
+impl Scope {
+    fn new() -> Self {
+        Self {
+            symbols: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Symbol {
+    Fun(Rc<Fun>),
+    Var(Rc<Var>),
+}
+impl From<Rc<Fun>> for Symbol {
+    fn from(value: Rc<Fun>) -> Self {
+        Self::Fun(value)
+    }
+}
+impl From<Rc<Var>> for Symbol {
+    fn from(value: Rc<Var>) -> Self {
+        Self::Var(value)
+    }
 }
