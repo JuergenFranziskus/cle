@@ -1,232 +1,497 @@
-use pest::{
-    Parser,
-    iterators::{Pair, Pairs},
-};
-use pest_derive::Parser;
-
 use crate::{
     ast::{
-        Ast, BinaryExpr, Expr, ExprKind, FileMember, FunDef, IntEncoding, IntLiteral, IntSuffix,
-        TyExpr, TyExprKind,
+        Ast, AstEntry, BinaryExpr, Expr, ExprKind, Function, Int, IntEncoding, IntSuffix,
+        Statement, TyExpr, TyExprKind, UnaryExpr,
     },
     span::Span,
+    token::{Token, TokenKind, lex},
 };
 
-#[derive(Parser)]
-#[grammar = "cle.pest"]
-pub struct CleParser;
-
-pub fn parse(src: &str, print: bool) -> Result<Ast, pest::error::Error<Rule>> {
-    let mut pairs = CleParser::parse(Rule::file, src)?;
-    if print {
-        println!();
-        print_pairs(pairs.clone(), "");
-    }
-    let file = pairs.next().unwrap();
-    let ast = make_file(file);
-    Ok(ast)
-}
-fn print_pairs(pairs: Pairs<Rule>, indent: &str) {
-    let new_indent = format!("{indent}  ");
-    for pair in pairs {
-        println!("{indent}{:?}", pair.as_rule());
-        print_pairs(pair.into_inner(), &new_indent);
-    }
+pub fn parse(src: &str) -> (Ast, Vec<Err>) {
+    let tokens = lex(src);
+    Parser::new(&tokens).parse()
 }
 
-fn make_file(pair: Pair<Rule>) -> Ast {
-    assert_eq!(pair.as_rule(), Rule::file);
-    let span = make_span(&pair);
-    let pairs = pair.into_inner();
-    let mut members = Vec::new();
-    for pair in pairs {
-        match pair.as_rule() {
-            Rule::EOI => (),
-            Rule::file_member => members.push(make_file_member(pair)),
-            _ => unreachable!(),
+struct Parser<'a, 'b> {
+    tokens: &'b [Token<'a>],
+    index: usize,
+    errs: Vec<Err<'a>>,
+}
+impl<'a, 'b> Parser<'a, 'b> {
+    fn new(tokens: &'b [Token<'a>]) -> Parser<'a, 'b> {
+        Parser {
+            tokens,
+            index: 0,
+            errs: Vec::new(),
         }
     }
+    fn parse(mut self) -> (Ast<'a>, Vec<Err<'a>>) {
+        let mut entries = Vec::new();
 
-    Ast { span, members }
-}
-fn make_file_member(pair: Pair<Rule>) -> FileMember {
-    let pair = pair.into_inner().next().unwrap();
-    match pair.as_rule() {
-        Rule::fun_def => FileMember::Fun(make_fun_def(pair)),
-        _ => unreachable!(),
-    }
-}
-fn make_fun_def(pair: Pair<Rule>) -> FunDef {
-    let span = make_span(&pair);
-    assert_eq!(pair.as_rule(), Rule::fun_def);
-    let mut pairs = pair.into_inner();
-    let name = make_span(&pairs.next().unwrap());
-
-    let ret_ty = if pairs.peek().unwrap().as_rule() == Rule::ty_expr {
-        let pair = pairs.next().unwrap();
-        Some(make_ty_expr(pair))
-    } else {
-        None
-    };
-
-    let body = make_expr(pairs.next().unwrap());
-
-    FunDef {
-        span,
-        name,
-        ret_ty,
-        body,
-    }
-}
-
-fn make_expr(pair: Pair<Rule>) -> Expr {
-    let span = make_span(&pair);
-    let rule = pair.as_rule();
-    let kind = match rule {
-        Rule::expr => return make_expr(pair.into_inner().next().unwrap()),
-        Rule::leaf_expr => return make_expr(pair.into_inner().next().unwrap()),
-        Rule::int => ExprKind::Int(make_int(pair)),
-        Rule::block_expr => {
-            let mut pairs = pair.into_inner();
-            let statements = pairs
-                .next()
-                .unwrap()
-                .into_inner()
-                .map(|r| make_expr(r))
-                .collect();
-            let value = pairs.next().map(|r| make_expr(r)).map(Box::new);
-
-            ExprKind::Block { statements, value }
-        }
-        Rule::add_expr => {
-            let inner = pair.into_inner();
-            return extract_binary_expr(inner, |op| match op {
-                "+" => BinaryExpr::Add,
-                "-" => BinaryExpr::Sub,
-                _ => unreachable!(),
-            });
-        }
-        Rule::mul_expr => {
-            let inner = pair.into_inner();
-            return extract_binary_expr(inner, |op| match op {
-                "*" => BinaryExpr::Mul,
-                "/" => BinaryExpr::Div,
-                "%" => BinaryExpr::Mod,
-                _ => unreachable!(),
-            });
-        }
-        Rule::print_expr => {
-            let value = make_expr(pair.into_inner().next().unwrap());
-            ExprKind::Print(Box::new(value))
-        }
-        Rule::println_expr => {
-            let value = make_expr(pair.into_inner().next().unwrap());
-            ExprKind::Println(Box::new(value))
-        }
-        Rule::decl_expr => {
-            let mut inner = pair.into_inner();
-            let op = inner.next().unwrap();
-            let name = inner.next().unwrap();
-
-            let mutable = match op.as_str() {
-                "/" => false,
-                "|" => true,
-                _ => unreachable!(),
+        while !self.is(TokenKind::Eof) {
+            let Ok(entry) = self.parse_ast_entry() else {
+                break;
             };
-            let name = make_span(&name);
-            let ty = inner.next().map(|p| make_ty_expr(p));
-
-            ExprKind::Declaration(mutable, name, ty)
+            entries.push(entry);
         }
-        Rule::ident => ExprKind::Name,
-        Rule::assign_expr => {
-            let mut inner = pair.into_inner();
-            let lhs = make_expr(inner.next().unwrap());
 
-            if let Some(op) = inner.next() {
-                let rhs = make_expr(inner.next().unwrap());
-                let op = match op.as_str() {
-                    "=" => BinaryExpr::Assign,
-                    _ => unreachable!(),
-                };
-                ExprKind::Binary(op, Box::new(lhs), Box::new(rhs))
-            } else {
-                return lhs;
+        let ast = Ast { entries };
+
+        (ast, self.errs)
+    }
+
+    fn parse_ast_entry(&mut self) -> Res<AstEntry<'a>> {
+        match (self.kind(), self.peek_kind(1)) {
+            (TokenKind::Ident, TokenKind::DoubleColon) => {
+                let name = self.take(TokenKind::Ident)?;
+                let double_colon = self.take(TokenKind::DoubleColon)?;
+                if self.is_keyword("fun") {
+                    Ok(AstEntry::Function(self.parse_function(name, double_colon)?))
+                } else {
+                    self.err(Expected::AstEntry);
+                    Err(())
+                }
+            }
+            _ => {
+                self.err(Expected::AstEntry);
+                Err(())
             }
         }
-        _ => unreachable!(),
-    };
+    }
 
-    Expr { span, kind }
-}
-fn extract_binary_expr(mut inner: Pairs<Rule>, make_op: fn(&str) -> BinaryExpr) -> Expr {
-    let mut lhs = make_expr(inner.next().unwrap());
+    fn parse_function(&mut self, name: Token<'a>, double_colon: Token<'a>) -> Res<Function<'a>> {
+        let fun_keyword = self.take_keyword("fun")?;
+        let open_paren = self.take(TokenKind::OpenParen)?;
+        let close_paren = self.take(TokenKind::CloseParen)?;
+        let ret_ty = if self.is(TokenKind::OpenCurly) {
+            None
+        } else {
+            Some(self.parse_ty_expr()?)
+        };
+        let body = self.parse_block_expr()?;
 
-    loop {
-        let Some(op) = inner.next() else { break };
-        let right = inner.next().unwrap();
-        let rhs = make_expr(right);
-        let op = make_op(op.as_str());
+        let span = Span::merge(name.span, body.span);
 
-        lhs = Expr {
-            span: Span::merge(lhs.span, rhs.span),
-            kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+        Ok(Function {
+            span,
+            name,
+            double_colon,
+            fun_keyword,
+            open_paren,
+            close_paren,
+            ret_ty,
+            body,
+        })
+    }
+
+    fn parse_expr(&mut self) -> Res<Expr<'a>> {
+        self.parse_pratt_expr()
+    }
+    fn parse_pratt_expr(&mut self) -> Res<Expr<'a>> {
+        self.parse_pratt_expr_prime(i16::MIN)
+    }
+    fn parse_pratt_expr_prime(&mut self, min_bp: i16) -> Res<Expr<'a>> {
+        let down = Self::parse_leaf_expr;
+
+        let mut lhs = if let Some(op) = self.extract_prefix_op() {
+            let ((), r_bp) = prefix_bp(op.1);
+            self.next();
+            let rhs = self.parse_pratt_expr_prime(r_bp)?;
+            Expr {
+                span: Span::merge(op.0.span, rhs.span),
+                kind: ExprKind::Unary(op, Box::new(rhs)),
+            }
+        } else {
+            down(self)?
+        };
+        loop {
+            let Some((op_token, op)) = self.extract_infix_op() else {
+                break;
+            };
+
+            let (l_bp, r_bp) = infix_bp(op);
+            if l_bp < min_bp {
+                break;
+            }
+
+            self.next();
+            let rhs = self.parse_pratt_expr_prime(r_bp)?;
+            lhs = Expr {
+                span: Span::merge(lhs.span, rhs.span),
+                kind: ExprKind::Binary((op_token, op), Box::new(lhs), Box::new(rhs)),
+            }
+        }
+
+        Ok(lhs)
+    }
+    fn extract_prefix_op(&self) -> Option<(Token<'a>, UnaryExpr)> {
+        let op = match self.kind() {
+            TokenKind::Minus => UnaryExpr::Negate,
+            TokenKind::Exclaim => UnaryExpr::Not,
+            TokenKind::Asterisk => UnaryExpr::Deref,
+            TokenKind::Ampersand => UnaryExpr::Addr,
+            TokenKind::AmpersandBar => UnaryExpr::AddrMut,
+            _ => return None,
+        };
+        let tok = self.curr();
+        Some((tok, op))
+    }
+    fn extract_infix_op(&self) -> Option<(Token<'a>, BinaryExpr)> {
+        let op = match self.kind() {
+            TokenKind::Plus => BinaryExpr::Add,
+            TokenKind::Minus => BinaryExpr::Sub,
+            TokenKind::Asterisk => BinaryExpr::Mul,
+            TokenKind::Slash => BinaryExpr::Div,
+            TokenKind::Percent => BinaryExpr::Mod,
+            TokenKind::Equal => BinaryExpr::Assign,
+            TokenKind::PlusEqual => BinaryExpr::AssignAdd,
+            TokenKind::MinusEqual => BinaryExpr::AssignSub,
+            TokenKind::AsteriskEqual => BinaryExpr::AssignMul,
+            TokenKind::SlashEqual => BinaryExpr::AssignDiv,
+            TokenKind::PercentEqual => BinaryExpr::AssignMod,
+            TokenKind::AmpersandEqual => BinaryExpr::AssignAnd,
+            TokenKind::BarEqual => BinaryExpr::AssignOr,
+            TokenKind::CaretEqual => BinaryExpr::AssignXor,
+            TokenKind::DoubleLessEqual => BinaryExpr::AssignShiftLeft,
+            TokenKind::DoubleGreaterEqual => BinaryExpr::AssignShiftRight,
+            TokenKind::DoubleLess => BinaryExpr::ShiftLeft,
+            TokenKind::DoubleGreater => BinaryExpr::ShiftRight,
+            TokenKind::Ampersand => BinaryExpr::BitAnd,
+            TokenKind::Bar => BinaryExpr::BitOr,
+            TokenKind::Caret => BinaryExpr::Xor,
+            TokenKind::DoubleEqual => BinaryExpr::Equal,
+            TokenKind::ExclaimEqual => BinaryExpr::NotEqual,
+            TokenKind::Less => BinaryExpr::Less,
+            TokenKind::LessEqual => BinaryExpr::LessEqual,
+            TokenKind::Greater => BinaryExpr::Greater,
+            TokenKind::GreaterEqual => BinaryExpr::GreaterEqual,
+            TokenKind::DoubleAmpersand => BinaryExpr::And,
+            TokenKind::DoubleBar => BinaryExpr::Or,
+            _ => return None,
+        };
+        let op_token = self.curr();
+        Some((op_token, op))
+    }
+    fn parse_leaf_expr(&mut self) -> Res<Expr<'a>> {
+        match self.kind() {
+            TokenKind::OpenCurly => self.parse_block_expr(),
+            TokenKind::Decimal => self.parse_int_expr(),
+            TokenKind::Slash | TokenKind::Bar if self.peek_is(1, TokenKind::Ident) => {
+                self.parse_declaration_expr()
+            }
+            TokenKind::AtIdent if self.is_at_keyword("@println") => self.parse_println_expr(),
+            TokenKind::AtIdent if self.is_at_keyword("@print") => self.parse_print_expr(),
+
+            TokenKind::Ident => self.parse_name_expr(),
+            _ => {
+                self.err(Expected::LeafExpr);
+                Err(())
+            }
+        }
+    }
+    fn parse_int_expr(&mut self) -> Res<Expr<'a>> {
+        let int = self.parse_int()?;
+        Ok(Expr {
+            span: int.span,
+            kind: ExprKind::Int(int),
+        })
+    }
+    fn parse_block_expr(&mut self) -> Res<Expr<'a>> {
+        let mut statements = Vec::new();
+        let mut value = None;
+        let open_curly = self.take(TokenKind::OpenCurly)?;
+
+        while !self.is(TokenKind::CloseCurly) {
+            let expr = self.parse_expr()?;
+
+            if self.is(TokenKind::Semicolon) {
+                let semicolon = self.curr();
+                self.next();
+                statements.push(Statement {
+                    span: Span::merge(semicolon.span, expr.span),
+                    expr,
+                    semicolon: Some(semicolon),
+                });
+            } else if !self.is(TokenKind::CloseCurly) && !expr.needs_semicolon() {
+                statements.push(Statement {
+                    span: expr.span,
+                    expr,
+                    semicolon: None,
+                });
+            } else if self.is(TokenKind::CloseCurly) {
+                value = Some(expr);
+                break;
+            }
+        }
+
+        let close_curly = self.take(TokenKind::CloseCurly)?;
+
+        Ok(Expr {
+            span: Span::merge(open_curly.span, close_curly.span),
+            kind: ExprKind::Block {
+                open_curly,
+                statements,
+                value: value.map(Box::new),
+                close_curly,
+            },
+        })
+    }
+    fn parse_print_expr(&mut self) -> Res<Expr<'a>> {
+        let print_keyword = self.take_at_keyword("@print")?;
+        let a = self.parse_expr()?;
+
+        Ok(Expr {
+            span: Span::merge(print_keyword.span, a.span),
+            kind: ExprKind::Print(Box::new(a)),
+        })
+    }
+    fn parse_println_expr(&mut self) -> Res<Expr<'a>> {
+        let println_keyword = self.take_at_keyword("@println")?;
+        let a = self.parse_expr()?;
+
+        Ok(Expr {
+            span: Span::merge(println_keyword.span, a.span),
+            kind: ExprKind::Println(Box::new(a)),
+        })
+    }
+    fn parse_declaration_expr(&mut self) -> Res<Expr<'a>> {
+        let mutable = match self.kind() {
+            TokenKind::Slash => false,
+            TokenKind::Bar => true,
+            _ => {
+                self.err(Expected::Declaration);
+                return Err(());
+            }
+        };
+        let symbol = self.curr();
+        self.next();
+
+        let name = self.take(TokenKind::Ident)?;
+
+        Ok(Expr {
+            span: Span::merge(symbol.span, name.span),
+            kind: ExprKind::Declaration {
+                symbol,
+                mutable,
+                name,
+                ty: None,
+            },
+        })
+    }
+    fn parse_name_expr(&mut self) -> Res<Expr<'a>> {
+        let name = self.take(TokenKind::Ident)?;
+
+        Ok(Expr {
+            span: name.span,
+            kind: ExprKind::Name(name),
+        })
+    }
+
+    fn parse_ty_expr(&mut self) -> Res<TyExpr<'a>> {
+        match self.kind() {
+            TokenKind::Ident => self.parse_name_ty_expr(),
+            _ => {
+                self.err(Expected::TyExpr);
+                Err(())
+            }
+        }
+    }
+    fn parse_name_ty_expr(&mut self) -> Res<TyExpr<'a>> {
+        let name = self.take(TokenKind::Ident)?;
+        Ok(TyExpr {
+            span: name.span,
+            kind: TyExprKind::Name(name),
+        })
+    }
+
+    fn parse_int(&mut self) -> Res<Int<'a>> {
+        let start = self.at();
+        let (src, encoding) = match self.kind() {
+            TokenKind::Decimal => (self.src(), IntEncoding::Dec),
+            _ => {
+                self.err(Expected::Int);
+                return Err(());
+            }
+        };
+        self.next();
+
+        let suffix = if self.is(TokenKind::Ident) {
+            let curr = self.curr();
+            match self.src() {
+                "u8" => Some((curr, IntSuffix::U8)),
+                "u16" => Some((curr, IntSuffix::U16)),
+                "u32" => Some((curr, IntSuffix::U32)),
+                "u64" => Some((curr, IntSuffix::U64)),
+                "usize" => Some((curr, IntSuffix::USize)),
+                "uptr" => Some((curr, IntSuffix::UPtr)),
+                "i8" => Some((curr, IntSuffix::I8)),
+                "i16" => Some((curr, IntSuffix::I16)),
+                "i32" => Some((curr, IntSuffix::I32)),
+                "i64" => Some((curr, IntSuffix::I64)),
+                "isize" => Some((curr, IntSuffix::ISize)),
+                "iptr" => Some((curr, IntSuffix::IPtr)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if suffix.is_some() {
+            self.next();
+        }
+
+        let span = suffix
+            .map(|s| Span::merge(s.0.span, start))
+            .unwrap_or(start);
+        Ok(Int {
+            span,
+            src,
+            encoding,
+            suffix,
+        })
+    }
+
+    fn take_at_keyword(&mut self, word: &'static str) -> Res<Token<'a>> {
+        if self.is_at_keyword(word) {
+            let ret = self.curr();
+            self.next();
+            Ok(ret)
+        } else {
+            self.err(Expected::AtKeyword(word));
+            Err(())
+        }
+    }
+    fn take_keyword(&mut self, word: &'static str) -> Res<Token<'a>> {
+        if self.is_keyword(word) {
+            let ret = self.curr();
+            self.next();
+            Ok(ret)
+        } else {
+            self.err(Expected::Keyword(word));
+            Err(())
+        }
+    }
+    fn take(&mut self, kind: TokenKind) -> Res<Token<'a>> {
+        if self.is(kind) {
+            let ret = self.curr();
+            self.next();
+            Ok(ret)
+        } else {
+            self.err(Expected::Token(kind));
+            Err(())
         }
     }
 
-    return lhs;
-}
-fn make_int(pair: Pair<Rule>) -> IntLiteral {
-    assert_eq!(pair.as_rule(), Rule::int);
-    let span = make_span(&pair);
-    let mut pairs = pair.into_inner();
-    let int = pairs.next().unwrap();
-    let suffix = pairs.next().map(|s| match s.as_str() {
-        "i8" => IntSuffix::I8,
-        "i16" => IntSuffix::I16,
-        "i32" => IntSuffix::I32,
-        "i64" => IntSuffix::I64,
-        "isize" => IntSuffix::ISize,
-        "iptr" => IntSuffix::IPtr,
-        "u8" => IntSuffix::U8,
-        "u16" => IntSuffix::U16,
-        "u32" => IntSuffix::U32,
-        "u64" => IntSuffix::U64,
-        "usize" => IntSuffix::USize,
-        "uptr" => IntSuffix::UPtr,
-        _ => unreachable!(),
-    });
+    fn is_at_keyword(&self, word: &str) -> bool {
+        self.peek_is_at_keyword(0, word)
+    }
+    fn peek_is_at_keyword(&self, offset: usize, word: &str) -> bool {
+        self.peek_is(offset, TokenKind::AtIdent) && self.peek_src(offset) == word
+    }
+    fn is_keyword(&self, word: &str) -> bool {
+        self.peek_is_keyword(0, word)
+    }
+    fn peek_is_keyword(&self, offset: usize, word: &str) -> bool {
+        self.peek_is(offset, TokenKind::Ident) && self.peek_src(offset) == word
+    }
+    fn is(&self, kind: TokenKind) -> bool {
+        self.peek_is(0, kind)
+    }
+    fn peek_is(&self, offset: usize, kind: TokenKind) -> bool {
+        self.peek_kind(offset) == kind
+    }
 
-    let encoding = match int.as_rule() {
-        Rule::decimal => IntEncoding::Decimal,
-        Rule::hex => IntEncoding::Hex,
-        Rule::bin => IntEncoding::Bin,
-        _ => unreachable!(),
-    };
+    fn advance(&mut self, by: usize) {
+        self.index += by;
+    }
+    fn next(&mut self) {
+        self.advance(1);
+    }
 
-    let src = make_span(&int);
+    fn peek_src(&self, offset: usize) -> &'a str {
+        self.peek(offset).src
+    }
+    fn peek_kind(&self, offset: usize) -> TokenKind {
+        self.peek(offset).kind
+    }
+    fn peek_at(&self, offset: usize) -> Span {
+        self.peek(offset).span
+    }
+    fn src(&self) -> &'a str {
+        self.curr().src
+    }
+    fn kind(&self) -> TokenKind {
+        self.curr().kind
+    }
+    fn at(&self) -> Span {
+        self.curr().span
+    }
+    fn curr(&self) -> Token<'a> {
+        self.peek(0)
+    }
+    fn peek(&self, offset: usize) -> Token<'a> {
+        let i = self.index + offset;
+        self.tokens[i]
+    }
 
-    IntLiteral {
-        span,
-        src,
-        encoding,
-        suffix,
+    fn err(&mut self, kind: impl Into<ErrKind>) {
+        let at = self.curr();
+        self.errs.push(Err {
+            at,
+            kind: kind.into(),
+        });
     }
 }
 
-fn make_ty_expr(pair: Pair<Rule>) -> TyExpr {
-    let span = make_span(&pair);
-    let kind = match pair.as_rule() {
-        Rule::leaf_ty_expr => return make_ty_expr(pair.into_inner().next().unwrap()),
-        Rule::ty_expr => return make_ty_expr(pair.into_inner().next().unwrap()),
-        Rule::ident => TyExprKind::Ident,
-        _ => unreachable!(),
-    };
+type Res<T> = Result<T, ()>;
 
-    TyExpr { span, kind }
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Err<'a> {
+    pub at: Token<'a>,
+    pub kind: ErrKind,
 }
 
-fn make_span(pair: &Pair<Rule>) -> Span {
-    let span = pair.as_span();
-    Span::from_points(span.start(), span.end())
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ErrKind {
+    Expected(Expected),
+}
+impl From<Expected> for ErrKind {
+    fn from(value: Expected) -> Self {
+        Self::Expected(value)
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Expected {
+    Token(TokenKind),
+    Keyword(&'static str),
+    AtKeyword(&'static str),
+    TyExpr,
+    Int,
+    LeafExpr,
+    AstEntry,
+    Declaration,
+}
+
+pub fn prefix_bp(op: UnaryExpr) -> ((), i16) {
+    use UnaryExpr::*;
+    match op {
+        Negate | Not | Deref | Addr | AddrMut => ((), 9999),
+    }
+}
+
+pub fn infix_bp(op: BinaryExpr) -> (i16, i16) {
+    use BinaryExpr::*;
+    match op {
+        Mul | Div | Mod => (900, 901),
+        Add | Sub => (800, 801),
+        ShiftLeft | ShiftRight => (700, 701),
+        BitAnd => (600, 601),
+        BitOr => (500, 501),
+        Xor => (400, 401),
+        Equal | NotEqual | Less | Greater | LessEqual | GreaterEqual => (300, 301),
+        And => (200, 201),
+        Or => (100, 101),
+        Assign | AssignAdd | AssignSub | AssignMul | AssignDiv | AssignMod | AssignAnd
+        | AssignOr | AssignXor | AssignShiftLeft | AssignShiftRight => (0, -1),
+    }
 }

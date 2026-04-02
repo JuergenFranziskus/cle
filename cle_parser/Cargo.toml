@@ -4,5 +4,4 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-pest = "2.8.6"
-pest_derive = "2.8.6"
+logos = { version = "0.16.1", features = ["logos-derive"] }

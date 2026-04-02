@@ -71,4 +71,9 @@ pub enum BinaryOp {
     Div,
     Mod,
     Assign,
+    AssignAdd,
+    AssignSub,
+    AssignMul,
+    AssignDiv,
+    AssignMod,
 }

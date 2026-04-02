@@ -167,6 +167,17 @@ impl<'a> CodeGen<'a> {
             ExprKind::Var(var) => self.gen_var_expr(var),
             ExprKind::Binary(BinaryOp::Assign, a, b) => self.gen_assign_expr(a, b),
             ExprKind::MakeRValue(a) => self.gen_make_rvalue_expr(a),
+            ExprKind::Binary(BinaryOp::AssignAdd, a, b) => {
+                self.gen_assign_arith_expr(a, b, |c, a, b| c.builder.add(a, b))
+            }
+            ExprKind::Binary(BinaryOp::AssignSub, a, b) => {
+                self.gen_assign_arith_expr(a, b, |c, a, b| c.builder.add(a, b))
+            }
+            ExprKind::Binary(BinaryOp::AssignMul, a, b) => {
+                self.gen_assign_arith_expr(a, b, |c, a, b| c.builder.add(a, b))
+            }
+            ExprKind::Binary(BinaryOp::AssignDiv, a, b) => self.gen_assign_div_expr(a, b),
+            ExprKind::Binary(BinaryOp::AssignMod, a, b) => self.gen_assign_mod_expr(a, b),
             or => todo!("cannot compile {or:?}"),
         }
     }
@@ -370,6 +381,79 @@ impl<'a> CodeGen<'a> {
         let ptr = self.gen_expr(a);
         let ty = self.make_ir_ty(&a.ty);
         self.builder.load(ty, ptr)
+    }
+    fn gen_assign_arith_expr(
+        &mut self,
+        a: &Expr,
+        b: &Expr,
+        make: fn(&mut Self, RegID, RegID) -> RegID,
+    ) -> RegID {
+        let ptr = self.gen_expr(a);
+        let r = self.gen_expr(b);
+
+        if a.ty.is_never() || b.ty.is_never() {
+            return self.make_never_value();
+        }
+
+        let at = a.ty.as_int();
+        let bt = b.ty.as_int();
+
+        let at_ir = self.make_ir_int_ty(at);
+
+        let r = self.convert_int(r, bt, at);
+        let l = self.builder.load(at_ir, ptr);
+        let res = make(self, l, r);
+        self.builder.store(ptr, res);
+
+        self.builder.set(())
+    }
+    fn gen_assign_div_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+        let ptr = self.gen_expr(a);
+        let r = self.gen_expr(b);
+
+        if a.ty.is_never() || b.ty.is_never() {
+            return self.make_never_value();
+        }
+
+        let at = a.ty.as_int();
+        let bt = b.ty.as_int();
+
+        let at_ir = self.make_ir_int_ty(at);
+
+        let r = self.convert_int(r, bt, at);
+        let l = self.builder.load(at_ir, ptr);
+        let res = if at.signed {
+            self.builder.idiv(l, r)
+        } else {
+            self.builder.udiv(l, r)
+        };
+        self.builder.store(ptr, res);
+
+        self.builder.set(())
+    }
+    fn gen_assign_mod_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+        let ptr = self.gen_expr(a);
+        let r = self.gen_expr(b);
+
+        if a.ty.is_never() || b.ty.is_never() {
+            return self.make_never_value();
+        }
+
+        let at = a.ty.as_int();
+        let bt = b.ty.as_int();
+
+        let at_ir = self.make_ir_int_ty(at);
+
+        let r = self.convert_int(r, bt, at);
+        let l = self.builder.load(at_ir, ptr);
+        let res = if at.signed {
+            self.builder.imod(l, r)
+        } else {
+            self.builder.umod(l, r)
+        };
+        self.builder.store(ptr, res);
+
+        self.builder.set(())
     }
 
     fn make_ir_ty(&self, ty: &Ty) -> ETy {

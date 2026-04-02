@@ -1,13 +1,15 @@
 use std::{collections::HashMap, rc::Rc};
 
+use cle_parser::{
+    ast::{self, Ast, AstEntry, BinaryExpr, IntEncoding, IntSuffix, TyExpr, TyExprKind},
+    span::Span,
+    token::Token,
+};
+
 use crate::{
     etree::*,
     sym::{Fun, Sym, Var},
     ty::{IntTy, Ty},
-};
-use cle_parser::{
-    ast::{self, Ast, BinaryExpr, FileMember, IntEncoding, TyExpr, TyExprKind},
-    span::Span,
 };
 
 pub struct TyCheck<'a> {
@@ -32,13 +34,13 @@ impl<'a> TyCheck<'a> {
         }
     }
 
-    pub fn check(mut self, ast: &Ast) -> (ETree, Vec<TyErr>) {
+    pub fn check(mut self, ast: &Ast<'a>) -> (ETree, Vec<TyErr>) {
         self.enter_scope();
         let funs = self.register_funs(ast);
 
-        for member in &ast.members {
+        for member in &ast.entries {
             match member {
-                FileMember::Fun(_) => (),
+                AstEntry::Function(_) => (),
             }
         }
 
@@ -49,14 +51,14 @@ impl<'a> TyCheck<'a> {
 
         (self.etree, self.errors)
     }
-    fn register_funs<'b>(&mut self, ast: &'b Ast) -> Vec<(&'b ast::FunDef, Rc<Fun>)> {
+    fn register_funs<'b>(&mut self, ast: &'b Ast<'a>) -> Vec<(&'b ast::Function<'a>, Rc<Fun>)> {
         let mut funs = Vec::new();
 
-        for member in &ast.members {
-            let FileMember::Fun(def) = member else {
+        for member in &ast.entries {
+            let AstEntry::Function(def) = member else {
                 continue;
             };
-            let name = self.src[def.name].to_string();
+            let name = def.name.src.to_string();
             let ret_ty = def
                 .ret_ty
                 .as_ref()
@@ -69,7 +71,7 @@ impl<'a> TyCheck<'a> {
 
         funs
     }
-    fn check_fun_def(&mut self, fun_def: &ast::FunDef, fun: Rc<Fun>) -> FunDef {
+    fn check_fun_def(&mut self, fun_def: &ast::Function, fun: Rc<Fun>) -> FunDef {
         let ret_ty = &fun.ret_ty;
         self.in_fun = Some(Rc::clone(&fun));
         self.enter_scope();
@@ -138,10 +140,10 @@ impl<'a> TyCheck<'a> {
     fn check_expr(&mut self, expr: &ast::Expr, want_ty: Option<&Ty>) -> Expr {
         match &expr.kind {
             ast::ExprKind::Int(int_literal) => {
-                let src = &self.src[int_literal.src];
+                let src = int_literal.src;
                 let (radix, offset) = match int_literal.encoding {
                     IntEncoding::Bin => (2, 2),
-                    IntEncoding::Decimal => (10, 0),
+                    IntEncoding::Dec => (10, 0),
                     IntEncoding::Hex => (16, 2),
                 };
                 let value = match i128::from_str_radix(&src[offset..], radix) {
@@ -153,19 +155,19 @@ impl<'a> TyCheck<'a> {
                 };
 
                 let ty = if let Some(suffix) = int_literal.suffix {
-                    Ty::Int(match suffix {
-                        ast::IntSuffix::I8 => IntTy::I8,
-                        ast::IntSuffix::I16 => IntTy::I16,
-                        ast::IntSuffix::I32 => IntTy::I32,
-                        ast::IntSuffix::I64 => IntTy::I64,
-                        ast::IntSuffix::ISize => IntTy::ISIZE,
-                        ast::IntSuffix::IPtr => IntTy::IPTR,
-                        ast::IntSuffix::U8 => IntTy::U8,
-                        ast::IntSuffix::U16 => IntTy::U16,
-                        ast::IntSuffix::U32 => IntTy::U32,
-                        ast::IntSuffix::U64 => IntTy::U64,
-                        ast::IntSuffix::USize => IntTy::USIZE,
-                        ast::IntSuffix::UPtr => IntTy::UPTR,
+                    Ty::Int(match suffix.1 {
+                        IntSuffix::I8 => IntTy::I8,
+                        IntSuffix::I16 => IntTy::I16,
+                        IntSuffix::I32 => IntTy::I32,
+                        IntSuffix::I64 => IntTy::I64,
+                        IntSuffix::ISize => IntTy::ISIZE,
+                        IntSuffix::IPtr => IntTy::IPTR,
+                        IntSuffix::U8 => IntTy::U8,
+                        IntSuffix::U16 => IntTy::U16,
+                        IntSuffix::U32 => IntTy::U32,
+                        IntSuffix::U64 => IntTy::U64,
+                        IntSuffix::USize => IntTy::USIZE,
+                        IntSuffix::UPtr => IntTy::UPTR,
                     })
                 } else if let Some(&Ty::Int(int)) = want_ty
                     && int.fits_literal(value)
@@ -198,11 +200,13 @@ impl<'a> TyCheck<'a> {
                     kind: ExprKind::Int(value),
                 }
             }
-            ast::ExprKind::Block { statements, value } => {
+            ast::ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.enter_scope();
                 let statements = statements
                     .iter()
-                    .map(|s| self.check_expr(s, None))
+                    .map(|s| self.check_expr(&s.expr, None))
                     .collect();
                 let value = value
                     .as_ref()
@@ -215,19 +219,19 @@ impl<'a> TyCheck<'a> {
                     kind: ExprKind::Block(statements, Box::new(value)),
                 }
             }
-            ast::ExprKind::Binary(BinaryExpr::Add, lhs, rhs) => {
+            ast::ExprKind::Binary((_, BinaryExpr::Add), lhs, rhs) => {
                 self.check_arith_expr(expr.span, BinaryOp::Add, lhs, rhs, want_ty)
             }
-            ast::ExprKind::Binary(BinaryExpr::Sub, lhs, rhs) => {
+            ast::ExprKind::Binary((_, BinaryExpr::Sub), lhs, rhs) => {
                 self.check_arith_expr(expr.span, BinaryOp::Sub, lhs, rhs, want_ty)
             }
-            ast::ExprKind::Binary(BinaryExpr::Mul, lhs, rhs) => {
+            ast::ExprKind::Binary((_, BinaryExpr::Mul), lhs, rhs) => {
                 self.check_arith_expr(expr.span, BinaryOp::Mul, lhs, rhs, want_ty)
             }
-            ast::ExprKind::Binary(BinaryExpr::Div, lhs, rhs) => {
+            ast::ExprKind::Binary((_, BinaryExpr::Div), lhs, rhs) => {
                 self.check_arith_expr(expr.span, BinaryOp::Div, lhs, rhs, want_ty)
             }
-            ast::ExprKind::Binary(BinaryExpr::Mod, lhs, rhs) => {
+            ast::ExprKind::Binary((_, BinaryExpr::Mod), lhs, rhs) => {
                 self.check_arith_expr(expr.span, BinaryOp::Mod, lhs, rhs, want_ty)
             }
             ast::ExprKind::Print(value) => {
@@ -236,12 +240,30 @@ impl<'a> TyCheck<'a> {
             ast::ExprKind::Println(value) => {
                 self.check_print_expr(value, |v| ExprKind::Println(Box::new(v)))
             }
-            &ast::ExprKind::Declaration(mutable, name, ref ty) => {
-                self.check_decl_expr(mutable, name, ty.as_ref(), want_ty)
-            }
-            ast::ExprKind::Name => self.check_name_expr(expr.span, want_ty),
-            ast::ExprKind::Binary(BinaryExpr::Assign, lhs, rhs) => {
+            &ast::ExprKind::Declaration {
+                symbol: _,
+                mutable,
+                name,
+                ref ty,
+            } => self.check_decl_expr(mutable, name, ty.as_ref(), want_ty),
+            &ast::ExprKind::Name(name) => self.check_name_expr(name, want_ty),
+            ast::ExprKind::Binary((_, BinaryExpr::Assign), lhs, rhs) => {
                 self.check_assign_expr(expr.span, lhs, rhs)
+            }
+            ast::ExprKind::Binary((tok, BinaryExpr::AssignAdd), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            }
+            ast::ExprKind::Binary((tok, BinaryExpr::AssignSub), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            }
+            ast::ExprKind::Binary((tok, BinaryExpr::AssignMul), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            }
+            ast::ExprKind::Binary((tok, BinaryExpr::AssignDiv), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            }
+            ast::ExprKind::Binary((tok, BinaryExpr::AssignMod), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
             }
             _ => todo!(),
         }
@@ -257,18 +279,7 @@ impl<'a> TyCheck<'a> {
         let a = self.check_to_rvalue(lhs, want_ty);
         let b = self.check_and_coerce(rhs, Some(&a.ty));
 
-        let ty = match (&a.ty, &b.ty) {
-            (&Ty::Int(at), Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Int(at),
-            (Ty::Never, Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Never,
-            (Ty::Error, Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Error,
-            _ => {
-                let at = self.format_ty(&a.ty);
-                let bt = self.format_ty(&b.ty);
-                self.err(span, format!("cannot add \"{at}\" and \"{bt}\""));
-
-                Ty::Error
-            }
-        };
+        let ty = self.verify_arithmetic_ty(span, &a, &b);
 
         Expr {
             ty,
@@ -299,23 +310,23 @@ impl<'a> TyCheck<'a> {
     fn check_decl_expr(
         &mut self,
         mutable: bool,
-        name: Span,
+        name: Token,
         ty: Option<&TyExpr>,
         want_ty: Option<&Ty>,
     ) -> Expr {
-        let name_src = self.src[name].to_string();
+        let name_src = name.src.to_string();
         let ty = ty
             .map(|t| self.check_ty_expr(t))
             .or_else(|| want_ty.cloned());
         if ty.is_none() {
-            self.err(name, "cannot infer type for declaration".into());
+            self.err(name.span, "cannot infer type for declaration".into());
         }
         let ty = ty.unwrap_or(Ty::Error);
 
         if !ty.has_size() {
             let ty = self.format_ty(&ty);
             self.err(
-                name,
+                name.span,
                 format!("variable cannot have unsized type; type \"{ty}\" is unsized"),
             )
         }
@@ -334,11 +345,11 @@ impl<'a> TyCheck<'a> {
             kind: ExprKind::Var(var),
         }
     }
-    fn check_name_expr(&mut self, span: Span, _want_ty: Option<&Ty>) -> Expr {
-        let name = self.src[span].to_string();
-        let symbol = self.find_symbol(&name);
+    fn check_name_expr(&mut self, name: Token, _want_ty: Option<&Ty>) -> Expr {
+        let name_src = name.src.to_string();
+        let symbol = self.find_symbol(&name_src);
         let Some(symbol) = symbol else {
-            self.err(span, "could not resolve identifier".to_string());
+            self.err(name.span, "could not resolve identifier".to_string());
             return Expr::error();
         };
 
@@ -357,7 +368,7 @@ impl<'a> TyCheck<'a> {
         }
     }
     fn check_assign_expr(&mut self, span: Span, lhs: &ast::Expr, rhs: &ast::Expr) -> Expr {
-        let (a, b) = if let ast::ExprKind::Declaration(_, _, None) = &lhs.kind {
+        let (a, b) = if let ast::ExprKind::Declaration { ty: None, .. } = &lhs.kind {
             let b = self.check_to_rvalue(rhs, None);
             let a = self.check_expr(lhs, Some(&b.ty));
             (a, b)
@@ -380,17 +391,7 @@ impl<'a> TyCheck<'a> {
             self.err(span, format!("cannot assign to lvalue of unsized type"));
         }
 
-        match a.vkind {
-            VKind::R => self.err(
-                lhs.span,
-                "left hand side of assignment expression must be an lvalue".to_string(),
-            ),
-            VKind::L(false) => self.err(
-                lhs.span,
-                "left hand side of assignment expression must be mutable".to_string(),
-            ),
-            VKind::L(true) => (),
-        }
+        self.verify_assign_lvalue(span, &a);
 
         Expr {
             ty: Ty::Unit,
@@ -398,11 +399,72 @@ impl<'a> TyCheck<'a> {
             kind: ExprKind::Binary(BinaryOp::Assign, Box::new(a), Box::new(b)),
         }
     }
+    fn check_assign_arith_expr(
+        &mut self,
+        span: Span,
+        op: BinaryExpr,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+    ) -> Expr {
+        let a = self.check_expr(lhs, None);
+        let b = self.check_and_coerce(rhs, Some(&a.ty));
+
+        self.verify_assign_lvalue(span, &a);
+        self.verify_arithmetic_ty(span, &a, &b);
+
+        let op = match op {
+            BinaryExpr::AssignAdd => BinaryOp::AssignAdd,
+            BinaryExpr::AssignSub => BinaryOp::AssignSub,
+            BinaryExpr::AssignMul => BinaryOp::AssignMul,
+            BinaryExpr::AssignDiv => BinaryOp::AssignDiv,
+            BinaryExpr::AssignMod => BinaryOp::AssignMod,
+            _ => unreachable!(),
+        };
+
+        Expr {
+            ty: Ty::Unit,
+            vkind: VKind::R,
+            kind: ExprKind::Binary(op, Box::new(a), Box::new(b)),
+        }
+    }
+    fn verify_assign_lvalue(&mut self, span: Span, a: &Expr) -> bool {
+        match a.vkind {
+            VKind::R => self.err(
+                span,
+                "left hand side of assignment expression must be an lvalue".to_string(),
+            ),
+            VKind::L(false) => self.err(
+                span,
+                "left hand side of assignment expression must be mutable".to_string(),
+            ),
+            VKind::L(true) => return true,
+        }
+        false
+    }
+    fn verify_arithmetic_ty(&mut self, span: Span, a: &Expr, b: &Expr) -> Ty {
+        let ty = match (&a.ty, &b.ty) {
+            (&Ty::Int(at), Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Int(at),
+            (Ty::Never, Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Never,
+            (Ty::Error, Ty::Int(_) | Ty::Never | Ty::Error) => Ty::Error,
+            _ => {
+                let at = self.format_ty(&a.ty);
+                let bt = self.format_ty(&b.ty);
+                self.err(
+                    span,
+                    format!("cannot do arithmetic on \"{at}\" and \"{bt}\""),
+                );
+
+                Ty::Error
+            }
+        };
+
+        ty
+    }
 
     fn check_ty_expr(&mut self, ty_expr: &TyExpr) -> Ty {
         match ty_expr.kind {
-            TyExprKind::Ident => {
-                let name = &self.src[ty_expr.span];
+            TyExprKind::Name(name) => {
+                let name = name.src;
                 match name {
                     "u8" => Ty::Int(IntTy::U8),
                     "u16" => Ty::Int(IntTy::U16),

@@ -17,13 +17,13 @@ const TARGET: Target = Target::LINUX_X64;
 
 fn main() -> Result<(), ()> {
     let src = std::fs::read_to_string(SRC_FILE).unwrap();
-    let ast = match parse(&src, true) {
-        Ok(ast) => ast,
-        Err(err) => {
-            eprintln!("{err}");
-            return Err(());
-        }
-    };
+    let (ast, errs) = parse(&src);
+    for err in &errs {
+        eprintln!("{err:?}");
+    }
+    if errs.len() != 0 {
+        return Err(());
+    }
 
     let sym = Rc::new(Sym::new(TARGET));
     let (etree, ty_errs) = TyCheck::new(&src, Rc::clone(&sym)).check(&ast);

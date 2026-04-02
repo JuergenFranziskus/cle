@@ -1,4 +1,5 @@
 main :: fun() {
-    /x = 43;
+    |x = 43;
+    x += 1;
     @println x;
 }

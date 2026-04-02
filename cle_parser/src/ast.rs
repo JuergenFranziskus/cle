@@ -1,42 +1,73 @@
-use crate::span::Span;
+use crate::{span::Span, token::Token};
+#[derive(Clone, Debug)]
+pub struct Ast<'a> {
+    pub entries: Vec<AstEntry<'a>>,
+}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ast {
+#[derive(Clone, Debug)]
+pub enum AstEntry<'a> {
+    Function(Function<'a>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Function<'a> {
     pub span: Span,
-    pub members: Vec<FileMember>,
+    pub name: Token<'a>,
+    pub double_colon: Token<'a>,
+    pub fun_keyword: Token<'a>,
+    pub open_paren: Token<'a>,
+    pub close_paren: Token<'a>,
+    pub ret_ty: Option<TyExpr<'a>>,
+    pub body: Expr<'a>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FileMember {
-    Fun(FunDef),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FunDef {
+#[derive(Clone, Debug)]
+pub struct Expr<'a> {
     pub span: Span,
-    pub name: Span,
-    pub ret_ty: Option<TyExpr>,
-    pub body: Expr,
+    pub kind: ExprKind<'a>,
+}
+impl Expr<'_> {
+    pub fn needs_semicolon(&self) -> bool {
+        match &self.kind {
+            ExprKind::Block { .. } => false,
+            ExprKind::Int(_) => true,
+            ExprKind::Binary(_, _, _) => true,
+            ExprKind::Name(_) => true,
+            ExprKind::Print(_) => true,
+            ExprKind::Println(_) => true,
+            ExprKind::Declaration { .. } => true,
+            ExprKind::Unary(_, _) => true,
+        }
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Expr {
-    pub span: Span,
-    pub kind: ExprKind,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExprKind {
-    Int(IntLiteral),
+#[derive(Clone, Debug)]
+pub enum ExprKind<'a> {
     Block {
-        statements: Vec<Expr>,
-        value: Option<Box<Expr>>,
+        open_curly: Token<'a>,
+        statements: Vec<Statement<'a>>,
+        value: Option<Box<Expr<'a>>>,
+        close_curly: Token<'a>,
     },
-    Binary(BinaryExpr, Box<Expr>, Box<Expr>),
-    Print(Box<Expr>),
-    Println(Box<Expr>),
-    Declaration(bool, Span, Option<TyExpr>),
-    Name,
+    Int(Int<'a>),
+    Binary((Token<'a>, BinaryExpr), Box<Expr<'a>>, Box<Expr<'a>>),
+    Name(Token<'a>),
+    Print(Box<Expr<'a>>),
+    Println(Box<Expr<'a>>),
+    Declaration {
+        symbol: Token<'a>,
+        mutable: bool,
+        name: Token<'a>,
+        ty: Option<TyExpr<'a>>,
+    },
+    Unary((Token<'a>, UnaryExpr), Box<Expr<'a>>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Statement<'a> {
+    pub span: Span,
+    pub expr: Expr<'a>,
+    pub semicolon: Option<Token<'a>>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,46 +78,78 @@ pub enum BinaryExpr {
     Div,
     Mod,
     Assign,
+    AssignAdd,
+    AssignSub,
+    AssignMul,
+    AssignDiv,
+    AssignMod,
+    AssignAnd,
+    AssignOr,
+    AssignXor,
+    AssignShiftLeft,
+    AssignShiftRight,
+    ShiftLeft,
+    ShiftRight,
+    BitAnd,
+    BitOr,
+    Xor,
+    Equal,
+    NotEqual,
+    Less,
+    Greater,
+    LessEqual,
+    GreaterEqual,
+    And,
+    Or,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct IntLiteral {
+pub enum UnaryExpr {
+    Negate,
+    Not,
+    Deref,
+    Addr,
+    AddrMut,
+}
+
+#[derive(Clone, Debug)]
+pub struct TyExpr<'a> {
     pub span: Span,
-    pub src: Span,
+    pub kind: TyExprKind<'a>,
+}
+
+#[derive(Clone, Debug)]
+pub enum TyExprKind<'a> {
+    Name(Token<'a>),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Int<'a> {
+    pub span: Span,
+    pub src: &'a str,
     pub encoding: IntEncoding,
-    pub suffix: Option<IntSuffix>,
+    pub suffix: Option<(Token<'a>, IntSuffix)>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum IntEncoding {
-    Decimal,
-    Hex,
     Bin,
+    Dec,
+    Hex,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum IntSuffix {
-    I8,
-    I16,
-    I32,
-    I64,
-    ISize,
-    IPtr,
     U8,
     U16,
     U32,
     U64,
     USize,
     UPtr,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TyExpr {
-    pub span: Span,
-    pub kind: TyExprKind,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TyExprKind {
-    Ident,
+    I8,
+    I16,
+    I32,
+    I64,
+    ISize,
+    IPtr,
 }
