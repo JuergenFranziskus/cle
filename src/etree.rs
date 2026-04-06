@@ -56,15 +56,17 @@ pub enum ExprKind {
     Unit,
     Block(Vec<Expr>, Box<Expr>),
     Int(i128),
-    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
     Print(Box<Expr>),
     Println(Box<Expr>),
     Var(Rc<Var>),
     MakeRValue(Box<Expr>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
+    While(Box<Expr>, Box<Expr>),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum BinaryOp {
+pub enum BinOp {
     Add,
     Sub,
     Mul,
@@ -76,4 +78,12 @@ pub enum BinaryOp {
     AssignMul,
     AssignDiv,
     AssignMod,
+    Equal,
+    NotEqual,
+    Less,
+    Greater,
+    LessEqual,
+    GreaterEqual,
+    And,
+    Or,
 }

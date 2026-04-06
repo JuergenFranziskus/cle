@@ -29,7 +29,7 @@ pub struct Expr<'a> {
 impl Expr<'_> {
     pub fn needs_semicolon(&self) -> bool {
         match &self.kind {
-            ExprKind::Block { .. } => false,
+            ExprKind::Block(_) => false,
             ExprKind::Int(_) => true,
             ExprKind::Binary(_, _, _) => true,
             ExprKind::Name(_) => true,
@@ -37,20 +37,17 @@ impl Expr<'_> {
             ExprKind::Println(_) => true,
             ExprKind::Declaration { .. } => true,
             ExprKind::Unary(_, _) => true,
+            ExprKind::If(_) => false,
+            ExprKind::While(_) => false,
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum ExprKind<'a> {
-    Block {
-        open_curly: Token<'a>,
-        statements: Vec<Statement<'a>>,
-        value: Option<Box<Expr<'a>>>,
-        close_curly: Token<'a>,
-    },
+    Block(BlockExpr<'a>),
     Int(Int<'a>),
-    Binary((Token<'a>, BinaryExpr), Box<Expr<'a>>, Box<Expr<'a>>),
+    Binary((Token<'a>, BinaryOp), Box<Expr<'a>>, Box<Expr<'a>>),
     Name(Token<'a>),
     Print(Box<Expr<'a>>),
     Println(Box<Expr<'a>>),
@@ -60,7 +57,9 @@ pub enum ExprKind<'a> {
         name: Token<'a>,
         ty: Option<TyExpr<'a>>,
     },
-    Unary((Token<'a>, UnaryExpr), Box<Expr<'a>>),
+    Unary((Token<'a>, UnaryOp), Box<Expr<'a>>),
+    If(IfExpr<'a>),
+    While(WhileExpr<'a>),
 }
 
 #[derive(Clone, Debug)]
@@ -71,7 +70,7 @@ pub struct Statement<'a> {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum BinaryExpr {
+pub enum BinaryOp {
     Add,
     Sub,
     Mul,
@@ -104,12 +103,38 @@ pub enum BinaryExpr {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum UnaryExpr {
+pub enum UnaryOp {
     Negate,
     Not,
     Deref,
     Addr,
     AddrMut,
+}
+
+#[derive(Clone, Debug)]
+pub struct BlockExpr<'a> {
+    pub span: Span,
+    pub open_curly: Token<'a>,
+    pub statements: Vec<Statement<'a>>,
+    pub value: Option<Box<Expr<'a>>>,
+    pub close_curly: Token<'a>,
+}
+
+#[derive(Clone, Debug)]
+pub struct IfExpr<'a> {
+    pub span: Span,
+    pub if_keyword: Token<'a>,
+    pub condition: Box<Expr<'a>>,
+    pub then_body: Box<Expr<'a>>,
+    pub else_body: Option<(Token<'a>, Box<Expr<'a>>)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WhileExpr<'a> {
+    pub span: Span,
+    pub while_keyword: Token<'a>,
+    pub condition: Box<Expr<'a>>,
+    pub body: Box<Expr<'a>>,
 }
 
 #[derive(Clone, Debug)]

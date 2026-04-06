@@ -1,5 +1,12 @@
 main :: fun() {
-    |x = 43;
-    x += 1;
-    @println x;
+    |i = 0;
+    |a = 0;
+    |b = 1;
+    while i < 20 {
+        @println a;
+        /c = a + b;
+        a = b;
+        b = c;
+        i += 1;
+    }
 }

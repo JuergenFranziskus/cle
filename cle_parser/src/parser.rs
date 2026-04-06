@@ -1,7 +1,7 @@
 use crate::{
     ast::{
-        Ast, AstEntry, BinaryExpr, Expr, ExprKind, Function, Int, IntEncoding, IntSuffix,
-        Statement, TyExpr, TyExprKind, UnaryExpr,
+        Ast, AstEntry, BinaryOp, BlockExpr, Expr, ExprKind, Function, IfExpr, Int, IntEncoding,
+        IntSuffix, Statement, TyExpr, TyExprKind, UnaryOp, WhileExpr,
     },
     span::Span,
     token::{Token, TokenKind, lex},
@@ -124,49 +124,49 @@ impl<'a, 'b> Parser<'a, 'b> {
 
         Ok(lhs)
     }
-    fn extract_prefix_op(&self) -> Option<(Token<'a>, UnaryExpr)> {
+    fn extract_prefix_op(&self) -> Option<(Token<'a>, UnaryOp)> {
         let op = match self.kind() {
-            TokenKind::Minus => UnaryExpr::Negate,
-            TokenKind::Exclaim => UnaryExpr::Not,
-            TokenKind::Asterisk => UnaryExpr::Deref,
-            TokenKind::Ampersand => UnaryExpr::Addr,
-            TokenKind::AmpersandBar => UnaryExpr::AddrMut,
+            TokenKind::Minus => UnaryOp::Negate,
+            TokenKind::Exclaim => UnaryOp::Not,
+            TokenKind::Asterisk => UnaryOp::Deref,
+            TokenKind::Ampersand => UnaryOp::Addr,
+            TokenKind::AmpersandBar => UnaryOp::AddrMut,
             _ => return None,
         };
         let tok = self.curr();
         Some((tok, op))
     }
-    fn extract_infix_op(&self) -> Option<(Token<'a>, BinaryExpr)> {
+    fn extract_infix_op(&self) -> Option<(Token<'a>, BinaryOp)> {
         let op = match self.kind() {
-            TokenKind::Plus => BinaryExpr::Add,
-            TokenKind::Minus => BinaryExpr::Sub,
-            TokenKind::Asterisk => BinaryExpr::Mul,
-            TokenKind::Slash => BinaryExpr::Div,
-            TokenKind::Percent => BinaryExpr::Mod,
-            TokenKind::Equal => BinaryExpr::Assign,
-            TokenKind::PlusEqual => BinaryExpr::AssignAdd,
-            TokenKind::MinusEqual => BinaryExpr::AssignSub,
-            TokenKind::AsteriskEqual => BinaryExpr::AssignMul,
-            TokenKind::SlashEqual => BinaryExpr::AssignDiv,
-            TokenKind::PercentEqual => BinaryExpr::AssignMod,
-            TokenKind::AmpersandEqual => BinaryExpr::AssignAnd,
-            TokenKind::BarEqual => BinaryExpr::AssignOr,
-            TokenKind::CaretEqual => BinaryExpr::AssignXor,
-            TokenKind::DoubleLessEqual => BinaryExpr::AssignShiftLeft,
-            TokenKind::DoubleGreaterEqual => BinaryExpr::AssignShiftRight,
-            TokenKind::DoubleLess => BinaryExpr::ShiftLeft,
-            TokenKind::DoubleGreater => BinaryExpr::ShiftRight,
-            TokenKind::Ampersand => BinaryExpr::BitAnd,
-            TokenKind::Bar => BinaryExpr::BitOr,
-            TokenKind::Caret => BinaryExpr::Xor,
-            TokenKind::DoubleEqual => BinaryExpr::Equal,
-            TokenKind::ExclaimEqual => BinaryExpr::NotEqual,
-            TokenKind::Less => BinaryExpr::Less,
-            TokenKind::LessEqual => BinaryExpr::LessEqual,
-            TokenKind::Greater => BinaryExpr::Greater,
-            TokenKind::GreaterEqual => BinaryExpr::GreaterEqual,
-            TokenKind::DoubleAmpersand => BinaryExpr::And,
-            TokenKind::DoubleBar => BinaryExpr::Or,
+            TokenKind::Plus => BinaryOp::Add,
+            TokenKind::Minus => BinaryOp::Sub,
+            TokenKind::Asterisk => BinaryOp::Mul,
+            TokenKind::Slash => BinaryOp::Div,
+            TokenKind::Percent => BinaryOp::Mod,
+            TokenKind::Equal => BinaryOp::Assign,
+            TokenKind::PlusEqual => BinaryOp::AssignAdd,
+            TokenKind::MinusEqual => BinaryOp::AssignSub,
+            TokenKind::AsteriskEqual => BinaryOp::AssignMul,
+            TokenKind::SlashEqual => BinaryOp::AssignDiv,
+            TokenKind::PercentEqual => BinaryOp::AssignMod,
+            TokenKind::AmpersandEqual => BinaryOp::AssignAnd,
+            TokenKind::BarEqual => BinaryOp::AssignOr,
+            TokenKind::CaretEqual => BinaryOp::AssignXor,
+            TokenKind::DoubleLessEqual => BinaryOp::AssignShiftLeft,
+            TokenKind::DoubleGreaterEqual => BinaryOp::AssignShiftRight,
+            TokenKind::DoubleLess => BinaryOp::ShiftLeft,
+            TokenKind::DoubleGreater => BinaryOp::ShiftRight,
+            TokenKind::Ampersand => BinaryOp::BitAnd,
+            TokenKind::Bar => BinaryOp::BitOr,
+            TokenKind::Caret => BinaryOp::Xor,
+            TokenKind::DoubleEqual => BinaryOp::Equal,
+            TokenKind::ExclaimEqual => BinaryOp::NotEqual,
+            TokenKind::Less => BinaryOp::Less,
+            TokenKind::LessEqual => BinaryOp::LessEqual,
+            TokenKind::Greater => BinaryOp::Greater,
+            TokenKind::GreaterEqual => BinaryOp::GreaterEqual,
+            TokenKind::DoubleAmpersand => BinaryOp::And,
+            TokenKind::DoubleBar => BinaryOp::Or,
             _ => return None,
         };
         let op_token = self.curr();
@@ -181,8 +181,10 @@ impl<'a, 'b> Parser<'a, 'b> {
             }
             TokenKind::AtIdent if self.is_at_keyword("@println") => self.parse_println_expr(),
             TokenKind::AtIdent if self.is_at_keyword("@print") => self.parse_print_expr(),
-
+            TokenKind::Ident if self.is_keyword("if") => self.parse_if_expr(),
+            TokenKind::Ident if self.is_keyword("while") => self.parse_while_expr(),
             TokenKind::Ident => self.parse_name_expr(),
+
             _ => {
                 self.err(Expected::LeafExpr);
                 Err(())
@@ -226,14 +228,17 @@ impl<'a, 'b> Parser<'a, 'b> {
 
         let close_curly = self.take(TokenKind::CloseCurly)?;
 
+        let block = BlockExpr {
+            span: Span::merge(open_curly.span, close_curly.span),
+            open_curly,
+            statements,
+            value: value.map(Box::new),
+            close_curly,
+        };
+
         Ok(Expr {
             span: Span::merge(open_curly.span, close_curly.span),
-            kind: ExprKind::Block {
-                open_curly,
-                statements,
-                value: value.map(Box::new),
-                close_curly,
-            },
+            kind: ExprKind::Block(block),
         })
     }
     fn parse_print_expr(&mut self) -> Res<Expr<'a>> {
@@ -284,6 +289,61 @@ impl<'a, 'b> Parser<'a, 'b> {
         Ok(Expr {
             span: name.span,
             kind: ExprKind::Name(name),
+        })
+    }
+    fn parse_if_expr(&mut self) -> Res<Expr<'a>> {
+        let if_keyword = self.take_keyword("if")?;
+        let condition = self.parse_expr()?;
+        let then_body = self.parse_block_expr()?;
+
+        let else_body = if self.is_keyword("else") {
+            let else_keyword = self.curr();
+            self.next();
+            let body = if self.is_keyword("if") {
+                self.parse_if_expr()?
+            } else {
+                self.parse_block_expr()?
+            };
+            Some((else_keyword, Box::new(body)))
+        } else {
+            None
+        };
+
+        let end = else_body
+            .as_ref()
+            .map(|b| b.1.span)
+            .unwrap_or(then_body.span);
+        let span = Span::merge(if_keyword.span, end);
+
+        let if_expr = IfExpr {
+            span,
+            if_keyword,
+            condition: Box::new(condition),
+            then_body: Box::new(then_body),
+            else_body,
+        };
+
+        Ok(Expr {
+            span,
+            kind: ExprKind::If(if_expr),
+        })
+    }
+    fn parse_while_expr(&mut self) -> Res<Expr<'a>> {
+        let while_keyword = self.take_keyword("while")?;
+        let condition = self.parse_expr()?;
+        let body = self.parse_block_expr()?;
+
+        let span = Span::merge(while_keyword.span, body.span);
+        let while_expr = WhileExpr {
+            span,
+            while_keyword,
+            condition: Box::new(condition),
+            body: Box::new(body),
+        };
+
+        Ok(Expr {
+            span,
+            kind: ExprKind::While(while_expr),
         })
     }
 
@@ -472,15 +532,15 @@ pub enum Expected {
     Declaration,
 }
 
-pub fn prefix_bp(op: UnaryExpr) -> ((), i16) {
-    use UnaryExpr::*;
+pub fn prefix_bp(op: UnaryOp) -> ((), i16) {
+    use UnaryOp::*;
     match op {
         Negate | Not | Deref | Addr | AddrMut => ((), 9999),
     }
 }
 
-pub fn infix_bp(op: BinaryExpr) -> (i16, i16) {
-    use BinaryExpr::*;
+pub fn infix_bp(op: BinaryOp) -> (i16, i16) {
+    use BinaryOp::*;
     match op {
         Mul | Div | Mod => (900, 901),
         Add | Sub => (800, 801),

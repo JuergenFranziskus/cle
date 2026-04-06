@@ -1,7 +1,10 @@
 use std::{collections::HashMap, rc::Rc};
 
 use cle_parser::{
-    ast::{self, Ast, AstEntry, BinaryExpr, IntEncoding, IntSuffix, TyExpr, TyExprKind},
+    ast::{
+        self, Ast, AstEntry, BinaryOp, BlockExpr, IfExpr, IntEncoding, IntSuffix, TyExpr,
+        TyExprKind, WhileExpr,
+    },
     span::Span,
     token::Token,
 };
@@ -200,39 +203,21 @@ impl<'a> TyCheck<'a> {
                     kind: ExprKind::Int(value),
                 }
             }
-            ast::ExprKind::Block {
-                statements, value, ..
-            } => {
-                self.enter_scope();
-                let statements = statements
-                    .iter()
-                    .map(|s| self.check_expr(&s.expr, None))
-                    .collect();
-                let value = value
-                    .as_ref()
-                    .map(|e| self.check_and_coerce(e, want_ty))
-                    .unwrap_or(Expr::unit());
-                self.exit_scope();
-                Expr {
-                    ty: value.ty.clone(),
-                    vkind: VKind::R,
-                    kind: ExprKind::Block(statements, Box::new(value)),
-                }
+            ast::ExprKind::Block(block) => self.check_block_expr(block, want_ty),
+            ast::ExprKind::Binary((tok, BinaryOp::Add), lhs, rhs) => {
+                self.check_arith_expr(tok.span, BinOp::Add, lhs, rhs, want_ty)
             }
-            ast::ExprKind::Binary((_, BinaryExpr::Add), lhs, rhs) => {
-                self.check_arith_expr(expr.span, BinaryOp::Add, lhs, rhs, want_ty)
+            ast::ExprKind::Binary((tok, BinaryOp::Sub), lhs, rhs) => {
+                self.check_arith_expr(tok.span, BinOp::Sub, lhs, rhs, want_ty)
             }
-            ast::ExprKind::Binary((_, BinaryExpr::Sub), lhs, rhs) => {
-                self.check_arith_expr(expr.span, BinaryOp::Sub, lhs, rhs, want_ty)
+            ast::ExprKind::Binary((tok, BinaryOp::Mul), lhs, rhs) => {
+                self.check_arith_expr(tok.span, BinOp::Mul, lhs, rhs, want_ty)
             }
-            ast::ExprKind::Binary((_, BinaryExpr::Mul), lhs, rhs) => {
-                self.check_arith_expr(expr.span, BinaryOp::Mul, lhs, rhs, want_ty)
+            ast::ExprKind::Binary((tok, BinaryOp::Div), lhs, rhs) => {
+                self.check_arith_expr(tok.span, BinOp::Div, lhs, rhs, want_ty)
             }
-            ast::ExprKind::Binary((_, BinaryExpr::Div), lhs, rhs) => {
-                self.check_arith_expr(expr.span, BinaryOp::Div, lhs, rhs, want_ty)
-            }
-            ast::ExprKind::Binary((_, BinaryExpr::Mod), lhs, rhs) => {
-                self.check_arith_expr(expr.span, BinaryOp::Mod, lhs, rhs, want_ty)
+            ast::ExprKind::Binary((tok, BinaryOp::Mod), lhs, rhs) => {
+                self.check_arith_expr(tok.span, BinOp::Mod, lhs, rhs, want_ty)
             }
             ast::ExprKind::Print(value) => {
                 self.check_print_expr(value, |v| ExprKind::Print(Box::new(v)))
@@ -247,31 +232,76 @@ impl<'a> TyCheck<'a> {
                 ref ty,
             } => self.check_decl_expr(mutable, name, ty.as_ref(), want_ty),
             &ast::ExprKind::Name(name) => self.check_name_expr(name, want_ty),
-            ast::ExprKind::Binary((_, BinaryExpr::Assign), lhs, rhs) => {
-                self.check_assign_expr(expr.span, lhs, rhs)
+            ast::ExprKind::Binary((tok, BinaryOp::Assign), lhs, rhs) => {
+                self.check_assign_expr(tok.span, lhs, rhs)
             }
-            ast::ExprKind::Binary((tok, BinaryExpr::AssignAdd), lhs, rhs) => {
-                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            ast::ExprKind::Binary((tok, BinaryOp::AssignAdd), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryOp::AssignAdd, lhs, rhs)
             }
-            ast::ExprKind::Binary((tok, BinaryExpr::AssignSub), lhs, rhs) => {
-                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            ast::ExprKind::Binary((tok, BinaryOp::AssignSub), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryOp::AssignAdd, lhs, rhs)
             }
-            ast::ExprKind::Binary((tok, BinaryExpr::AssignMul), lhs, rhs) => {
-                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            ast::ExprKind::Binary((tok, BinaryOp::AssignMul), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryOp::AssignAdd, lhs, rhs)
             }
-            ast::ExprKind::Binary((tok, BinaryExpr::AssignDiv), lhs, rhs) => {
-                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            ast::ExprKind::Binary((tok, BinaryOp::AssignDiv), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryOp::AssignAdd, lhs, rhs)
             }
-            ast::ExprKind::Binary((tok, BinaryExpr::AssignMod), lhs, rhs) => {
-                self.check_assign_arith_expr(tok.span, BinaryExpr::AssignAdd, lhs, rhs)
+            ast::ExprKind::Binary((tok, BinaryOp::AssignMod), lhs, rhs) => {
+                self.check_assign_arith_expr(tok.span, BinaryOp::AssignAdd, lhs, rhs)
             }
-            _ => todo!(),
+            ast::ExprKind::Binary((tok, BinaryOp::Equal), lhs, rhs) => {
+                self.check_equal_expr(tok.span, lhs, rhs, false)
+            }
+            ast::ExprKind::Binary((tok, BinaryOp::NotEqual), lhs, rhs) => {
+                self.check_equal_expr(tok.span, lhs, rhs, true)
+            }
+            ast::ExprKind::Binary((tok, BinaryOp::Less), lhs, rhs) => {
+                self.check_cmp_expr(tok.span, lhs, rhs, BinOp::Less)
+            }
+            ast::ExprKind::Binary((tok, BinaryOp::LessEqual), lhs, rhs) => {
+                self.check_cmp_expr(tok.span, lhs, rhs, BinOp::LessEqual)
+            }
+            ast::ExprKind::Binary((tok, BinaryOp::Greater), lhs, rhs) => {
+                self.check_cmp_expr(tok.span, lhs, rhs, BinOp::Greater)
+            }
+            ast::ExprKind::Binary((tok, BinaryOp::GreaterEqual), lhs, rhs) => {
+                self.check_cmp_expr(tok.span, lhs, rhs, BinOp::GreaterEqual)
+            }
+            ast::ExprKind::If(if_expr) => self.check_if_expr(if_expr, want_ty),
+            ast::ExprKind::While(while_expr) => self.check_while_expr(while_expr),
+            ast::ExprKind::Binary((tok, BinaryOp::And), lhs, rhs) => {
+                self.check_logical_expr(tok.span, lhs, rhs, BinOp::And)
+            }
+            ast::ExprKind::Binary((tok, BinaryOp::Or), lhs, rhs) => {
+                self.check_logical_expr(tok.span, lhs, rhs, BinOp::Or)
+            }
+            or => todo!("cannot yet typecheck {or:?}"),
+        }
+    }
+    fn check_block_expr(&mut self, block: &BlockExpr, want_ty: Option<&Ty>) -> Expr {
+        self.enter_scope();
+        let statements = block
+            .statements
+            .iter()
+            .map(|s| self.check_expr(&s.expr, None))
+            .collect();
+        let value = block
+            .value
+            .as_ref()
+            .map(|e| self.check_and_coerce(e, want_ty))
+            .unwrap_or(Expr::unit());
+        self.exit_scope();
+        Expr {
+            ty: value.ty.clone(),
+            vkind: VKind::R,
+            kind: ExprKind::Block(statements, Box::new(value)),
         }
     }
     fn check_arith_expr(
         &mut self,
         span: Span,
-        op: BinaryOp,
+        op: BinOp,
         lhs: &ast::Expr,
         rhs: &ast::Expr,
         want_ty: Option<&Ty>,
@@ -396,13 +426,13 @@ impl<'a> TyCheck<'a> {
         Expr {
             ty: Ty::Unit,
             vkind: VKind::R,
-            kind: ExprKind::Binary(BinaryOp::Assign, Box::new(a), Box::new(b)),
+            kind: ExprKind::Binary(BinOp::Assign, Box::new(a), Box::new(b)),
         }
     }
     fn check_assign_arith_expr(
         &mut self,
         span: Span,
-        op: BinaryExpr,
+        op: BinaryOp,
         lhs: &ast::Expr,
         rhs: &ast::Expr,
     ) -> Expr {
@@ -413,11 +443,11 @@ impl<'a> TyCheck<'a> {
         self.verify_arithmetic_ty(span, &a, &b);
 
         let op = match op {
-            BinaryExpr::AssignAdd => BinaryOp::AssignAdd,
-            BinaryExpr::AssignSub => BinaryOp::AssignSub,
-            BinaryExpr::AssignMul => BinaryOp::AssignMul,
-            BinaryExpr::AssignDiv => BinaryOp::AssignDiv,
-            BinaryExpr::AssignMod => BinaryOp::AssignMod,
+            BinaryOp::AssignAdd => BinOp::AssignAdd,
+            BinaryOp::AssignSub => BinOp::AssignSub,
+            BinaryOp::AssignMul => BinOp::AssignMul,
+            BinaryOp::AssignDiv => BinOp::AssignDiv,
+            BinaryOp::AssignMod => BinOp::AssignMod,
             _ => unreachable!(),
         };
 
@@ -460,6 +490,126 @@ impl<'a> TyCheck<'a> {
 
         ty
     }
+    fn check_equal_expr(&mut self, span: Span, lhs: &ast::Expr, rhs: &ast::Expr, ne: bool) -> Expr {
+        let a = self.check_to_rvalue(lhs, None);
+        let b = self.check_and_coerce(rhs, Some(&a.ty));
+
+        match (&a.ty, &b.ty) {
+            (Ty::Bool, Ty::Bool | Ty::Never | Ty::Error) => (),
+            (Ty::Int(_), Ty::Int(_) | Ty::Never | Ty::Error) => (),
+            (Ty::Never, Ty::Bool | Ty::Int(_) | Ty::Never | Ty::Error) => (),
+            (Ty::Error, Ty::Bool | Ty::Int(_) | Ty::Never | Ty::Error) => (),
+            _ => {
+                let at = self.format_ty(&a.ty);
+                let bt = self.format_ty(&b.ty);
+                self.err(
+                    span,
+                    format!("cannot do comparision on \"{at}\" and \"{bt}\""),
+                );
+            }
+        }
+
+        let op = if ne { BinOp::NotEqual } else { BinOp::Equal };
+
+        Expr {
+            ty: Ty::Bool,
+            vkind: VKind::R,
+            kind: ExprKind::Binary(op, Box::new(a), Box::new(b)),
+        }
+    }
+    fn check_cmp_expr(&mut self, span: Span, lhs: &ast::Expr, rhs: &ast::Expr, op: BinOp) -> Expr {
+        let a = self.check_to_rvalue(lhs, None);
+        let b = self.check_and_coerce(rhs, Some(&a.ty));
+
+        match (&a.ty, &b.ty) {
+            (&Ty::Int(_), Ty::Int(_) | Ty::Never | Ty::Error) => (),
+            (Ty::Never, Ty::Int(_) | Ty::Never | Ty::Error) => (),
+            (Ty::Error, Ty::Int(_) | Ty::Never | Ty::Error) => (),
+            _ => {
+                let at = self.format_ty(&a.ty);
+                let bt = self.format_ty(&b.ty);
+                self.err(span, format!("cannot compare \"{at}\" and \"{bt}\""));
+            }
+        }
+
+        Expr {
+            ty: Ty::Bool,
+            vkind: VKind::R,
+            kind: ExprKind::Binary(op, Box::new(a), Box::new(b)),
+        }
+    }
+    fn check_if_expr(&mut self, if_expr: &IfExpr, want_ty: Option<&Ty>) -> Expr {
+        let c = self.check_and_coerce(&if_expr.condition, Some(&Ty::Bool));
+        if c.ty != Ty::Bool && !c.ty.quiets_errs() {
+            let cty = self.format_ty(&c.ty);
+            self.err(if_expr.condition.span, format!("condition of if expression does not have boolean type: condition has type \"{cty}\""));
+        }
+
+        let t = self.check_and_coerce(&if_expr.then_body, want_ty);
+        let f = if let Some(e) = &if_expr.else_body {
+            self.check_and_coerce(&e.1, Some(&t.ty))
+        } else {
+            Expr::unit()
+        };
+
+        if t.ty != f.ty && !t.ty.quiets_errs() && !f.ty.quiets_errs() {
+            let tty = self.format_ty(&t.ty);
+            let fty = self.format_ty(&f.ty);
+            self.err(
+                if_expr.if_keyword.span,
+                format!("bodies of if expression have different types: then-body has type \"{tty}\", else_body has type \"{fty}\"")
+            );
+        }
+
+        Expr {
+            ty: t.ty.clone(),
+            vkind: VKind::R,
+            kind: ExprKind::If(Box::new(c), Box::new(t), Box::new(f)),
+        }
+    }
+    fn check_while_expr(&mut self, while_expr: &WhileExpr) -> Expr {
+        let c = self.check_and_coerce(&while_expr.condition, Some(&Ty::Bool));
+        if c.ty != Ty::Bool && !c.ty.quiets_errs() {
+            let cty = self.format_ty(&c.ty);
+            self.err(while_expr.condition.span, format!("condition of while expression does not have boolean type: condition has type \"{cty}\""));
+        }
+        let b = self.check_expr(&while_expr.body, None);
+
+        Expr {
+            ty: Ty::Unit,
+            vkind: VKind::R,
+            kind: ExprKind::While(Box::new(c), Box::new(b)),
+        }
+    }
+    fn check_logical_expr(
+        &mut self,
+        span: Span,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        op: BinOp,
+    ) -> Expr {
+        let a = self.check_and_coerce(lhs, Some(&Ty::Bool));
+        let b = self.check_and_coerce(rhs, Some(&Ty::Bool));
+
+        if a.ty != Ty::Bool && !a.ty.quiets_errs() {
+            self.err(
+                span,
+                format!("left operand of logical expression must have boolean type"),
+            );
+        }
+        if b.ty != Ty::Bool && !a.ty.quiets_errs() {
+            self.err(
+                span,
+                format!("right operand of logical expression must have boolean type"),
+            );
+        }
+
+        Expr {
+            ty: Ty::Bool,
+            vkind: VKind::R,
+            kind: ExprKind::Binary(op, Box::new(a), Box::new(b)),
+        }
+    }
 
     fn check_ty_expr(&mut self, ty_expr: &TyExpr) -> Ty {
         match ty_expr.kind {
@@ -492,6 +642,7 @@ impl<'a> TyCheck<'a> {
             Ty::Error => "{error}".into(),
             Ty::Never => "!".into(),
             Ty::Unit => "()".into(),
+            Ty::Bool => "bool".into(),
             Ty::Int(int) => int.name().to_string(),
         }
     }

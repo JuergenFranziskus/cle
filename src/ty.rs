@@ -1,8 +1,9 @@
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Error,
     Never,
     Unit,
+    Bool,
     Int(IntTy),
 }
 impl Ty {
@@ -23,6 +24,10 @@ impl Ty {
             Self::Int(ty) => *ty,
             _ => panic!(),
         }
+    }
+
+    pub fn quiets_errs(&self) -> bool {
+        self.is_error() || self.is_never()
     }
 
     pub fn has_size(&self) -> bool {
