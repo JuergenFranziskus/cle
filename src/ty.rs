@@ -5,6 +5,10 @@ pub enum Ty {
     Unit,
     Bool,
     Int(IntTy),
+    Array(ArrayTy),
+    Slice(SliceTy),
+    Ptr(PtrTy),
+    Fun(FunTy),
 }
 impl Ty {
     pub fn is_error(&self) -> bool {
@@ -25,6 +29,42 @@ impl Ty {
             _ => panic!(),
         }
     }
+    pub fn is_array(&self) -> bool {
+        matches!(self, Self::Array(_))
+    }
+    pub fn as_array(&self) -> &ArrayTy {
+        match self {
+            Self::Array(array) => array,
+            _ => panic!(),
+        }
+    }
+    pub fn is_slice(&self) -> bool {
+        matches!(self, Self::Slice(_))
+    }
+    pub fn as_slice(&self) -> &SliceTy {
+        match self {
+            Self::Slice(slice) => slice,
+            _ => panic!(),
+        }
+    }
+    pub fn is_ptr(&self) -> bool {
+        matches!(self, Self::Ptr(_))
+    }
+    pub fn as_ptr(&self) -> &PtrTy {
+        match self {
+            Self::Ptr(ty) => ty,
+            _ => panic!(),
+        }
+    }
+    pub fn is_fun(&self) -> bool {
+        matches!(self, Self::Fun(_))
+    }
+    pub fn as_fun(&self) -> &FunTy {
+        match self {
+            Self::Fun(fun) => fun,
+            _ => panic!(),
+        }
+    }
 
     pub fn quiets_errs(&self) -> bool {
         self.is_error() || self.is_never()
@@ -32,6 +72,7 @@ impl Ty {
 
     pub fn has_size(&self) -> bool {
         match self {
+            Self::Slice(_) => false,
             _ => true,
         }
     }
@@ -142,9 +183,73 @@ pub enum RegularInt {
     Word,
     Long,
 }
+impl RegularInt {
+    pub fn rank(self) -> u8 {
+        match self {
+            RegularInt::Byte => 0,
+            RegularInt::Short => 1,
+            RegularInt::Word => 2,
+            RegularInt::Long => 3,
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SpecialInt {
     Size,
     Ptr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ArrayTy {
+    pub size: u64,
+    pub element: Box<Ty>,
+}
+impl ArrayTy {
+    pub fn new(size: u64, element: Ty) -> Self {
+        Self {
+            size,
+            element: Box::new(element),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SliceTy {
+    pub element: Box<Ty>,
+}
+impl SliceTy {
+    pub fn new(element: Ty) -> Self {
+        Self {
+            element: Box::new(element),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PtrTy {
+    pub pointee: Box<Ty>,
+    pub mutable: bool,
+}
+impl PtrTy {
+    pub fn new(mutable: bool, pointee: Ty) -> Self {
+        Self {
+            mutable,
+            pointee: Box::new(pointee),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FunTy {
+    pub ret: Box<Ty>,
+    pub params: Vec<Ty>,
+}
+impl FunTy {
+    pub fn new(ret: Ty, params: Vec<Ty>) -> Self {
+        Self {
+            ret: Box::new(ret),
+            params,
+        }
+    }
 }

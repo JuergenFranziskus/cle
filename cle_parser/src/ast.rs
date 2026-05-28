@@ -16,9 +16,18 @@ pub struct Function<'a> {
     pub double_colon: Token<'a>,
     pub fun_keyword: Token<'a>,
     pub open_paren: Token<'a>,
+    pub params: Vec<Declaration<'a>>,
     pub close_paren: Token<'a>,
     pub ret_ty: Option<TyExpr<'a>>,
     pub body: Expr<'a>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FunParam<'a> {
+    pub span: Span,
+    pub mutable: bool,
+    pub name: Token<'a>,
+    pub ty: TyExpr<'a>,
 }
 
 #[derive(Clone, Debug)]
@@ -31,14 +40,21 @@ impl Expr<'_> {
         match &self.kind {
             ExprKind::Block(_) => false,
             ExprKind::Int(_) => true,
-            ExprKind::Binary(_, _, _) => true,
+            ExprKind::Binary(..) => true,
             ExprKind::Name(_) => true,
             ExprKind::Print(_) => true,
             ExprKind::Println(_) => true,
             ExprKind::Declaration { .. } => true,
-            ExprKind::Unary(_, _) => true,
+            ExprKind::Unary(..) => true,
             ExprKind::If(_) => false,
             ExprKind::While(_) => false,
+            ExprKind::ArraySplat(..) => true,
+            ExprKind::Index(..) => true,
+            ExprKind::Call(..) => true,
+            ExprKind::Slice(..) => true,
+            ExprKind::Cast(..) => true,
+            ExprKind::DoWhile(..) => false,
+            ExprKind::For(..) => false,
         }
     }
 }
@@ -51,15 +67,17 @@ pub enum ExprKind<'a> {
     Name(Token<'a>),
     Print(Box<Expr<'a>>),
     Println(Box<Expr<'a>>),
-    Declaration {
-        symbol: Token<'a>,
-        mutable: bool,
-        name: Token<'a>,
-        ty: Option<TyExpr<'a>>,
-    },
+    Declaration(Declaration<'a>),
     Unary((Token<'a>, UnaryOp), Box<Expr<'a>>),
     If(IfExpr<'a>),
     While(WhileExpr<'a>),
+    ArraySplat(Box<Expr<'a>>, Box<Expr<'a>>),
+    Index(Box<Expr<'a>>, Box<Expr<'a>>),
+    Call(Box<Expr<'a>>, Vec<Expr<'a>>),
+    Slice(Box<Expr<'a>>, Box<Range<'a>>),
+    Cast(TyExpr<'a>, Box<Expr<'a>>),
+    DoWhile(DoWhileExpr<'a>),
+    For(ForExpr<'a>),
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +156,46 @@ pub struct WhileExpr<'a> {
 }
 
 #[derive(Clone, Debug)]
+pub struct DoWhileExpr<'a> {
+    pub span: Span,
+    pub do_while_keyword: Token<'a>,
+    pub condition: Box<Expr<'a>>,
+    pub body: Box<Expr<'a>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ForExpr<'a> {
+    pub span: Span,
+    pub for_keyword: Token<'a>,
+    pub declaration: Declaration<'a>,
+    pub range: Box<Range<'a>>,
+    pub body: Box<Expr<'a>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Declaration<'a> {
+    pub span: Span,
+    pub mutable: bool,
+    pub name: Token<'a>,
+    pub ty: Option<TyExpr<'a>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Range<'a> {
+    pub span: Span,
+    pub lower: Option<Expr<'a>>,
+    pub upper: Option<Expr<'a>>,
+    pub mode: RangeMode,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RangeMode {
+    Exclusive,
+    Inclusive,
+    Length,
+}
+
+#[derive(Clone, Debug)]
 pub struct TyExpr<'a> {
     pub span: Span,
     pub kind: TyExprKind<'a>,
@@ -146,6 +204,17 @@ pub struct TyExpr<'a> {
 #[derive(Clone, Debug)]
 pub enum TyExprKind<'a> {
     Name(Token<'a>),
+    Array(ArrTyExpr<'a>),
+    Ptr(Box<TyExpr<'a>>, bool),
+}
+
+#[derive(Clone, Debug)]
+pub struct ArrTyExpr<'a> {
+    pub span: Span,
+    pub open_square: Token<'a>,
+    pub size: Option<Box<Expr<'a>>>,
+    pub close_square: Token<'a>,
+    pub element: Box<TyExpr<'a>>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

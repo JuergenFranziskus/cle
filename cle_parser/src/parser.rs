@@ -1,13 +1,16 @@
+use std::backtrace::Backtrace;
+
 use crate::{
     ast::{
-        Ast, AstEntry, BinaryOp, BlockExpr, Expr, ExprKind, Function, IfExpr, Int, IntEncoding,
-        IntSuffix, Statement, TyExpr, TyExprKind, UnaryOp, WhileExpr,
+        ArrTyExpr, Ast, AstEntry, BinaryOp, BlockExpr, Declaration, DoWhileExpr, Expr, ExprKind,
+        ForExpr, Function, IfExpr, Int, IntEncoding, IntSuffix, Range, RangeMode, Statement,
+        TyExpr, TyExprKind, UnaryOp, WhileExpr,
     },
     span::Span,
     token::{Token, TokenKind, lex},
 };
 
-pub fn parse(src: &str) -> (Ast, Vec<Err>) {
+pub fn parse(src: &str) -> (Ast<'_>, Vec<Err<'_>>) {
     let tokens = lex(src);
     Parser::new(&tokens).parse()
 }
@@ -62,6 +65,7 @@ impl<'a, 'b> Parser<'a, 'b> {
     fn parse_function(&mut self, name: Token<'a>, double_colon: Token<'a>) -> Res<Function<'a>> {
         let fun_keyword = self.take_keyword("fun")?;
         let open_paren = self.take(TokenKind::OpenParen)?;
+        let params = self.parse_fun_params()?;
         let close_paren = self.take(TokenKind::CloseParen)?;
         let ret_ty = if self.is(TokenKind::OpenCurly) {
             None
@@ -78,10 +82,29 @@ impl<'a, 'b> Parser<'a, 'b> {
             double_colon,
             fun_keyword,
             open_paren,
+            params,
             close_paren,
             ret_ty,
             body,
         })
+    }
+    fn parse_fun_params(&mut self) -> Res<Vec<Declaration<'a>>> {
+        let mut params = Vec::new();
+
+        while !self.is(TokenKind::CloseParen) {
+            let param = self.parse_fun_param()?;
+            params.push(param);
+            if self.is(TokenKind::Comma) {
+                self.next();
+            } else {
+                break;
+            }
+        }
+
+        Ok(params)
+    }
+    fn parse_fun_param(&mut self) -> Res<Declaration<'a>> {
+        self.parse_declaration(false, false)
     }
 
     fn parse_expr(&mut self) -> Res<Expr<'a>> {
@@ -91,7 +114,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         self.parse_pratt_expr_prime(i16::MIN)
     }
     fn parse_pratt_expr_prime(&mut self, min_bp: i16) -> Res<Expr<'a>> {
-        let down = Self::parse_leaf_expr;
+        let down = Self::parse_suffix_expr;
 
         let mut lhs = if let Some(op) = self.extract_prefix_op() {
             let ((), r_bp) = prefix_bp(op.1);
@@ -130,7 +153,7 @@ impl<'a, 'b> Parser<'a, 'b> {
             TokenKind::Exclaim => UnaryOp::Not,
             TokenKind::Asterisk => UnaryOp::Deref,
             TokenKind::Ampersand => UnaryOp::Addr,
-            TokenKind::AmpersandBar => UnaryOp::AddrMut,
+            TokenKind::Hashtag => UnaryOp::AddrMut,
             _ => return None,
         };
         let tok = self.curr();
@@ -172,8 +195,74 @@ impl<'a, 'b> Parser<'a, 'b> {
         let op_token = self.curr();
         Some((op_token, op))
     }
+    fn parse_suffix_expr(&mut self) -> Res<Expr<'a>> {
+        let mut lhs = self.parse_leaf_expr()?;
+
+        loop {
+            lhs = match self.kind() {
+                TokenKind::OpenSquare => self.parse_index_expr(lhs)?,
+                TokenKind::OpenParen => self.parse_call_expr(lhs)?,
+                _ => return Ok(lhs),
+            }
+        }
+    }
+    fn parse_index_expr(&mut self, lhs: Expr<'a>) -> Res<Expr<'a>> {
+        let _open_square = self.take(TokenKind::OpenSquare)?;
+
+        if self.is(TokenKind::DoublePeriod) {
+            let range = self.parse_range(TokenKind::CloseSquare)?;
+            let close_square = self.take(TokenKind::CloseSquare)?;
+            let span = Span::merge(lhs.span, close_square.span);
+            Ok(Expr {
+                span,
+                kind: ExprKind::Slice(Box::new(lhs), Box::new(range)),
+            })
+        } else {
+            let base = self.parse_expr()?;
+            if self.is(TokenKind::CloseSquare) {
+                let close_square = self.take(TokenKind::CloseSquare)?;
+                let span = Span::merge(lhs.span, close_square.span);
+                Ok(Expr {
+                    span,
+                    kind: ExprKind::Index(Box::new(lhs), Box::new(base)),
+                })
+            } else {
+                let range = self.parse_range_prime(Some(base), TokenKind::CloseSquare)?;
+                let close_square = self.take(TokenKind::CloseSquare)?;
+                let span = Span::merge(lhs.span, close_square.span);
+                Ok(Expr {
+                    span,
+                    kind: ExprKind::Slice(Box::new(lhs), Box::new(range)),
+                })
+            }
+        }
+    }
+    fn parse_call_expr(&mut self, lhs: Expr<'a>) -> Res<Expr<'a>> {
+        let mut args = Vec::new();
+        let _open_paren = self.take(TokenKind::OpenParen)?;
+
+        while !self.is(TokenKind::CloseParen) {
+            let arg = self.parse_expr()?;
+            args.push(arg);
+            if self.is(TokenKind::Comma) {
+                self.next();
+            } else {
+                break;
+            }
+        }
+
+        let close_paren = self.take(TokenKind::CloseParen)?;
+
+        let span = Span::merge(lhs.span, close_paren.span);
+
+        Ok(Expr {
+            span,
+            kind: ExprKind::Call(Box::new(lhs), args),
+        })
+    }
     fn parse_leaf_expr(&mut self) -> Res<Expr<'a>> {
         match self.kind() {
+            TokenKind::OpenSquare => self.parse_array_expr(),
             TokenKind::OpenCurly => self.parse_block_expr(),
             TokenKind::Decimal => self.parse_int_expr(),
             TokenKind::Slash | TokenKind::Bar if self.peek_is(1, TokenKind::Ident) => {
@@ -183,6 +272,9 @@ impl<'a, 'b> Parser<'a, 'b> {
             TokenKind::AtIdent if self.is_at_keyword("@print") => self.parse_print_expr(),
             TokenKind::Ident if self.is_keyword("if") => self.parse_if_expr(),
             TokenKind::Ident if self.is_keyword("while") => self.parse_while_expr(),
+            TokenKind::Ident if self.is_keyword("do_while") => self.parse_do_while_expr(),
+            TokenKind::Ident if self.is_keyword("cast") => self.parse_cast_expr(),
+            TokenKind::Ident if self.is_keyword("for") => self.parse_for_expr(),
             TokenKind::Ident => self.parse_name_expr(),
 
             _ => {
@@ -220,7 +312,7 @@ impl<'a, 'b> Parser<'a, 'b> {
                     expr,
                     semicolon: None,
                 });
-            } else if self.is(TokenKind::CloseCurly) {
+            } else {
                 value = Some(expr);
                 break;
             }
@@ -260,27 +352,11 @@ impl<'a, 'b> Parser<'a, 'b> {
         })
     }
     fn parse_declaration_expr(&mut self) -> Res<Expr<'a>> {
-        let mutable = match self.kind() {
-            TokenKind::Slash => false,
-            TokenKind::Bar => true,
-            _ => {
-                self.err(Expected::Declaration);
-                return Err(());
-            }
-        };
-        let symbol = self.curr();
-        self.next();
-
-        let name = self.take(TokenKind::Ident)?;
+        let declaration = self.parse_declaration(true, true)?;
 
         Ok(Expr {
-            span: Span::merge(symbol.span, name.span),
-            kind: ExprKind::Declaration {
-                symbol,
-                mutable,
-                name,
-                ty: None,
-            },
+            span: declaration.span,
+            kind: ExprKind::Declaration(declaration),
         })
     }
     fn parse_name_expr(&mut self) -> Res<Expr<'a>> {
@@ -346,10 +422,176 @@ impl<'a, 'b> Parser<'a, 'b> {
             kind: ExprKind::While(while_expr),
         })
     }
+    fn parse_array_expr(&mut self) -> Res<Expr<'a>> {
+        let open_square = self.take(TokenKind::OpenSquare)?;
+
+        let first = self.parse_expr()?;
+        let kind = if self.is(TokenKind::Semicolon) {
+            self.next();
+            let size = self.parse_expr()?;
+            ExprKind::ArraySplat(Box::new(first), Box::new(size))
+        } else {
+            todo!()
+        };
+
+        let close_square = self.take(TokenKind::CloseSquare)?;
+
+        let span = Span::merge(open_square.span, close_square.span);
+
+        Ok(Expr { span, kind })
+    }
+    fn parse_cast_expr(&mut self) -> Res<Expr<'a>> {
+        let cast_keyword = self.take_keyword("cast")?;
+        let _open_paren = self.take(TokenKind::OpenParen)?;
+        let ty = self.parse_ty_expr()?;
+        let _close_paren = self.take(TokenKind::CloseParen)?;
+        let value = self.parse_expr()?;
+
+        Ok(Expr {
+            span: Span::merge(cast_keyword.span, value.span),
+            kind: ExprKind::Cast(ty, Box::new(value)),
+        })
+    }
+    fn parse_do_while_expr(&mut self) -> Res<Expr<'a>> {
+        let do_while_keyword = self.take_keyword("do_while")?;
+        let condition = self.parse_expr()?;
+        let body = self.parse_block_expr()?;
+
+        let span = Span::merge(do_while_keyword.span, body.span);
+        let while_expr = DoWhileExpr {
+            span,
+            do_while_keyword,
+            condition: Box::new(condition),
+            body: Box::new(body),
+        };
+
+        Ok(Expr {
+            span,
+            kind: ExprKind::DoWhile(while_expr),
+        })
+    }
+    fn parse_for_expr(&mut self) -> Res<Expr<'a>> {
+        let for_keyword = self.take_keyword("for")?;
+        let declaration = self.parse_declaration(false, true)?;
+        let _in_keyword = self.take_keyword("in")?;
+        let range = self.parse_range(TokenKind::OpenCurly)?;
+        let body = self.parse_block_expr()?;
+
+        let for_expr = ForExpr {
+            span: Span::merge(for_keyword.span, body.span),
+            for_keyword,
+            declaration,
+            range: Box::new(range),
+            body: Box::new(body),
+        };
+
+        Ok(Expr {
+            span: for_expr.span,
+            kind: ExprKind::For(for_expr),
+        })
+    }
+
+    fn parse_declaration(&mut self, needs_slash: bool, needs_colon: bool) -> Res<Declaration<'a>> {
+        let start = self.at();
+        let mutable = match self.kind() {
+            TokenKind::Slash => {
+                self.next();
+                false
+            }
+            TokenKind::Bar => {
+                self.next();
+                true
+            }
+            _ if !needs_slash => false,
+            _ => {
+                self.err(Expected::Declaration);
+                return Err(());
+            }
+        };
+
+        let name = self.take(TokenKind::Ident)?;
+
+        let ty = if self.is(TokenKind::Colon) || !needs_colon {
+            if self.is(TokenKind::Colon) {
+                self.next();
+            }
+            Some(self.parse_ty_expr()?)
+        } else {
+            None
+        };
+
+        Ok(Declaration {
+            span: Span::merge(start, name.span),
+            mutable,
+            name,
+            ty,
+        })
+    }
+
+    fn parse_range(&mut self, end: TokenKind) -> Res<Range<'a>> {
+        if self.is(TokenKind::DoublePeriod) {
+            self.parse_range_prime(None, end)
+        } else {
+            let base = self.parse_expr()?;
+            self.parse_range_prime(Some(base), end)
+        }
+    }
+    fn parse_range_prime(&mut self, lower: Option<Expr<'a>>, end: TokenKind) -> Res<Range<'a>> {
+        if self.is(TokenKind::DoublePeriod) && self.peek_is(1, end) {
+            let end = self.at();
+            let start = lower.as_ref().map(|b| b.span).unwrap_or(end);
+            self.next();
+            Ok(Range {
+                span: Span::merge(start, end),
+                lower,
+                upper: None,
+                mode: RangeMode::Exclusive,
+            })
+        } else {
+            let at = self.at();
+            let start = lower.as_ref().map(|b| b.span).unwrap_or(at);
+            let (mode, next) = match self.kind() {
+                TokenKind::DoublePeriod if self.peek_is(1, TokenKind::Equal) => {
+                    (RangeMode::Inclusive, 2)
+                }
+                TokenKind::DoublePeriod => (RangeMode::Exclusive, 1),
+                TokenKind::Colon => (RangeMode::Length, 1),
+                _ => todo!(),
+            };
+            self.advance(next);
+
+            let upper = self.parse_expr()?;
+            let span = Span::merge(start, upper.span);
+
+            Ok(Range {
+                span,
+                lower,
+                upper: Some(upper),
+                mode,
+            })
+        }
+    }
 
     fn parse_ty_expr(&mut self) -> Res<TyExpr<'a>> {
         match self.kind() {
+            TokenKind::OpenSquare => self.parse_arr_ty_expr(),
             TokenKind::Ident => self.parse_name_ty_expr(),
+            TokenKind::Ampersand => {
+                let amp = self.take(TokenKind::Ampersand)?;
+                let pointee = self.parse_ty_expr()?;
+                Ok(TyExpr {
+                    span: Span::merge(amp.span, pointee.span),
+                    kind: TyExprKind::Ptr(Box::new(pointee), false),
+                })
+            }
+            TokenKind::Hashtag => {
+                let amp = self.take(TokenKind::Hashtag)?;
+                let pointee = self.parse_ty_expr()?;
+                Ok(TyExpr {
+                    span: Span::merge(amp.span, pointee.span),
+                    kind: TyExprKind::Ptr(Box::new(pointee), true),
+                })
+            }
             _ => {
                 self.err(Expected::TyExpr);
                 Err(())
@@ -361,6 +603,30 @@ impl<'a, 'b> Parser<'a, 'b> {
         Ok(TyExpr {
             span: name.span,
             kind: TyExprKind::Name(name),
+        })
+    }
+    fn parse_arr_ty_expr(&mut self) -> Res<TyExpr<'a>> {
+        let open_square = self.take(TokenKind::OpenSquare)?;
+        let size = if self.is(TokenKind::CloseSquare) {
+            None
+        } else {
+            Some(self.parse_expr()?)
+        };
+        let close_square = self.take(TokenKind::CloseSquare)?;
+        let element = self.parse_ty_expr()?;
+
+        let span = Span::merge(open_square.span, close_square.span);
+        let arr_ty_expr = ArrTyExpr {
+            span,
+            open_square,
+            size: size.map(Box::new),
+            close_square,
+            element: Box::new(element),
+        };
+
+        Ok(TyExpr {
+            span,
+            kind: TyExprKind::Array(arr_ty_expr),
         })
     }
 
@@ -473,9 +739,6 @@ impl<'a, 'b> Parser<'a, 'b> {
     fn peek_kind(&self, offset: usize) -> TokenKind {
         self.peek(offset).kind
     }
-    fn peek_at(&self, offset: usize) -> Span {
-        self.peek(offset).span
-    }
     fn src(&self) -> &'a str {
         self.curr().src
     }
@@ -494,8 +757,10 @@ impl<'a, 'b> Parser<'a, 'b> {
     }
 
     fn err(&mut self, kind: impl Into<ErrKind>) {
+        let backtrace = Backtrace::capture();
         let at = self.curr();
         self.errs.push(Err {
+            backtrace,
             at,
             kind: kind.into(),
         });
@@ -504,8 +769,9 @@ impl<'a, 'b> Parser<'a, 'b> {
 
 type Res<T> = Result<T, ()>;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Err<'a> {
+    pub backtrace: Backtrace,
     pub at: Token<'a>,
     pub kind: ErrKind,
 }
@@ -538,7 +804,6 @@ pub fn prefix_bp(op: UnaryOp) -> ((), i16) {
         Negate | Not | Deref | Addr | AddrMut => ((), 9999),
     }
 }
-
 pub fn infix_bp(op: BinaryOp) -> (i16, i16) {
     use BinaryOp::*;
     match op {

@@ -1,12 +1,10 @@
 main :: fun() {
-    |i = 0;
     |a = 0;
     |b = 1;
-    while i < 20 {
+    for i in 0..20 {
         @println a;
         /c = a + b;
         a = b;
         b = c;
-        i += 1;
     }
 }

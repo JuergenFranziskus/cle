@@ -1,19 +1,21 @@
 use std::{collections::HashMap, rc::Rc};
 
+use cle_parser::ast::RangeMode;
 use eir::{
     frontend::{
-        builder::{Builder, Value},
+        builder::Builder,
         function::{CallConv, FunID},
         global::GlobalID,
+        instruction::Value,
         module::Module,
-        register::{RegID, VarID},
-        types::{ITy, Ty as ETy},
+        register::RegID,
+        types::{ITy, RecTyID, Ty as ETy},
     },
     target::Target,
 };
 
 use crate::{
-    etree::{BinOp, ETree, Expr, ExprKind, FunDef},
+    etree::{BinOp, ETree, Expr, ExprKind, FunDef, Range, VKind},
     sym::{Sym, Var},
     ty::{IntTy, Ty},
 };
@@ -26,17 +28,22 @@ pub struct CodeGen<'a> {
     print_buffer: Option<GlobalID>,
     vars: HashMap<usize, RegID>,
     print_funs: HashMap<Ty, FunID>,
+    fat_ptr: RecTyID,
 }
 impl<'a> CodeGen<'a> {
     pub fn new(sym: Rc<Sym>, module: &'a mut Module) -> Self {
+        let mut builder = Builder::new(module);
+        let fat_ptr = builder.create_rec_ty(vec![ETy::Ptr, ITy::I64.into()]);
+
         Self {
             sym,
-            builder: Builder::new(module),
+            builder,
             funs: HashMap::new(),
             newline: None,
             print_buffer: None,
             vars: HashMap::new(),
             print_funs: HashMap::new(),
+            fat_ptr,
         }
     }
 
@@ -99,13 +106,13 @@ impl<'a> CodeGen<'a> {
         let ty = self.builder[ret].ty;
         let ret = if let ETy::Int(int) = ty {
             match int {
-                ITy::I64 => ret,
-                _ => self.builder.sext(ITy::I64, ret),
+                ITy::I64 => ret.into(),
+                _ => self.builder.sext(ITy::I64, ret).into(),
             }
         } else {
-            self.builder.set(0i64)
+            Value::from(0u64)
         };
-        let code = self.builder.set(60i64);
+        let code = Value::from(60u64);
         self.builder.syscall_x64_linux(ETy::Void, code, [ret]);
     }
 
@@ -120,14 +127,30 @@ impl<'a> CodeGen<'a> {
         self.builder.set_entry_point(entry);
         self.builder.select_block(entry);
 
+        self.register_params(fun);
         self.register_vars(fun);
 
         let value = self.gen_expr(&fun.body);
         self.builder.ret(value);
     }
+    fn register_params(&mut self, fun: &FunDef) {
+        let params = fun.fun.params();
+        for param in params.iter() {
+            let ty = self.make_ir_ty(&param.ty);
+            let p = self.builder.add_new_param(ty);
+            let vid = self.builder.add_var(ty);
+            let ptr = self.builder.set_var_ptr(vid);
+            self.builder.store(ptr, p);
+            self.vars.insert(param.id, ptr);
+        }
+    }
     fn register_vars(&mut self, fun: &FunDef) {
         let vars = fun.fun.vars();
         for var in vars.iter() {
+            if self.vars.contains_key(&var.id) {
+                continue;
+            }
+
             let ty = self.make_ir_ty(&var.ty);
             let vid = self.builder.add_var(ty);
             let ptr = self.builder.set_var_ptr(vid);
@@ -135,20 +158,19 @@ impl<'a> CodeGen<'a> {
         }
     }
 
-    fn gen_expr(&mut self, expr: &Expr) -> RegID {
+    fn gen_expr(&mut self, expr: &Expr) -> Value {
         match &expr.kind {
-            ExprKind::Unit => self.builder.set(()),
+            ExprKind::Unit => Value::Void,
             ExprKind::Error => {
                 let ty = self.make_ir_ty(&expr.ty);
-                self.builder.set_poison(ty)
+                self.builder.set_poison(ty).into()
             }
             &ExprKind::Int(value) => {
                 let Ty::Int(int) = expr.ty else {
                     unreachable!()
                 };
                 let ty = self.make_ir_int_ty(int);
-                let value = Value::Int(value as i64, ty);
-                self.builder.set(value)
+                Value::Int(value as i64, ty)
             }
             ExprKind::Block(statements, value) => {
                 for statement in statements {
@@ -176,10 +198,10 @@ impl<'a> CodeGen<'a> {
                 self.gen_assign_arith_expr(a, b, |c, a, b| c.builder.add(a, b))
             }
             ExprKind::Binary(BinOp::AssignSub, a, b) => {
-                self.gen_assign_arith_expr(a, b, |c, a, b| c.builder.add(a, b))
+                self.gen_assign_arith_expr(a, b, |c, a, b| c.builder.sub(a, b))
             }
             ExprKind::Binary(BinOp::AssignMul, a, b) => {
-                self.gen_assign_arith_expr(a, b, |c, a, b| c.builder.add(a, b))
+                self.gen_assign_arith_expr(a, b, |c, a, b| c.builder.mul(a, b))
             }
             ExprKind::Binary(BinOp::AssignDiv, a, b) => self.gen_assign_div_expr(a, b),
             ExprKind::Binary(BinOp::AssignMod, a, b) => self.gen_assign_mod_expr(a, b),
@@ -202,6 +224,16 @@ impl<'a> CodeGen<'a> {
             ExprKind::Binary(BinOp::NotEqual, a, b) => self.gen_equal_expr(a, b, true),
             ExprKind::Binary(BinOp::And, a, b) => self.gen_and_expr(a, b),
             ExprKind::Binary(BinOp::Or, a, b) => self.gen_or_expr(a, b),
+            ExprKind::ArraySplat(value, size) => self.gen_arr_splat(value, *size),
+            ExprKind::Index(lhs, index) => self.gen_index_expr(lhs, index),
+            ExprKind::Addr(rhs) => self.gen_addr_expr(rhs),
+            ExprKind::Deref(rhs) => self.gen_deref_expr(rhs),
+            ExprKind::Call(lhs, args) => self.gen_call_expr(lhs, args),
+            ExprKind::CastInt(rhs) => self.gen_cast_int_expr(&expr.ty, rhs),
+            ExprKind::Negate(rhs) => self.gen_negate_expr(rhs),
+            ExprKind::DoWhile(c, b) => self.gen_do_while_expr(c, b),
+            ExprKind::Slice(lhs, range) => self.gen_slice_expr(lhs, range),
+            ExprKind::For(var, range, body) => self.gen_for_expr(var, range, body),
             or => todo!("cannot compile {or:?}"),
         }
     }
@@ -209,29 +241,21 @@ impl<'a> CodeGen<'a> {
         &mut self,
         a: &Expr,
         b: &Expr,
-        make: fn(&mut Self, RegID, RegID) -> RegID,
-    ) -> RegID {
+        make: fn(&mut Self, Value, Value) -> RegID,
+    ) -> Value {
         let l = self.gen_expr(a);
         let r = self.gen_expr(b);
-
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
 
         let at = a.ty.as_int();
         let bt = b.ty.as_int();
 
         let r = self.convert_int(r, bt, at);
 
-        make(self, l, r)
+        make(self, l, r).into()
     }
-    fn gen_div_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+    fn gen_div_expr(&mut self, a: &Expr, b: &Expr) -> Value {
         let l = self.gen_expr(a);
         let r = self.gen_expr(b);
-
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
 
         let at = a.ty.as_int();
         let bt = b.ty.as_int();
@@ -239,18 +263,14 @@ impl<'a> CodeGen<'a> {
         let r = self.convert_int(r, bt, at);
 
         if at.signed {
-            self.builder.idiv(l, r)
+            self.builder.idiv(l, r).into()
         } else {
-            self.builder.udiv(l, r)
+            self.builder.udiv(l, r).into()
         }
     }
-    fn gen_mod_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+    fn gen_mod_expr(&mut self, a: &Expr, b: &Expr) -> Value {
         let l = self.gen_expr(a);
         let r = self.gen_expr(b);
-
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
 
         let at = a.ty.as_int();
         let bt = b.ty.as_int();
@@ -258,21 +278,18 @@ impl<'a> CodeGen<'a> {
         let r = self.convert_int(r, bt, at);
 
         if at.signed {
-            self.builder.imod(l, r)
+            self.builder.imod(l, r).into()
         } else {
-            self.builder.umod(l, r)
+            self.builder.umod(l, r).into()
         }
     }
-    fn gen_print_expr(&mut self, a: &Expr) -> RegID {
+    fn gen_print_expr(&mut self, a: &Expr) -> Value {
         let value = self.gen_expr(a);
-        if a.ty.is_never() {
-            return self.make_never_value();
-        }
 
         let fun = self.get_print_fun(&a.ty);
         self.builder.call(fun, [value]);
 
-        self.builder.set(())
+        Value::Void
     }
     fn print_int(&mut self, a: RegID, ty: IntTy) {
         let size = 32;
@@ -288,7 +305,6 @@ impl<'a> CodeGen<'a> {
         let buffer = self.print_buffer.unwrap();
         let buffer = self.builder.set_global_ptr(buffer);
         let buff_ptr = self.builder.index_array(buffer, ITy::I8, size);
-        let count = self.builder.set(0u64);
 
         let abs_a = if ty.signed {
             let is_neg = self.builder.test_l(a, 0i64);
@@ -302,7 +318,10 @@ impl<'a> CodeGen<'a> {
         let gen_digits = self.builder.add_block();
         let end = self.builder.add_block();
 
-        self.builder.jump((gen_digits, [abs_a, buff_ptr, count]));
+        self.builder.jump((
+            gen_digits,
+            [Value::from(abs_a), buff_ptr.into(), 0u64.into()],
+        ));
 
         self.builder.select_block(gen_digits);
         let remain = self.builder.add_new_block_param(ITy::I64);
@@ -347,13 +366,15 @@ impl<'a> CodeGen<'a> {
         };
 
         assert_eq!(self.sym.target, Target::LINUX_X64); // just handle this one for now
-        let stdout = self.builder.set(1u64);
-        let write = self.builder.set(1u64);
+        let count: Value = count.into();
+        let buff_ptr: Value = buff_ptr.into();
+        let stdout: Value = 1u64.into();
+        let write: Value = 1u64.into();
 
         self.builder
             .syscall_x64_linux(ITy::I64, write, [stdout, buff_ptr, count]);
     }
-    fn gen_println_expr(&mut self, a: &Expr) -> RegID {
+    fn gen_println_expr(&mut self, a: &Expr) -> Value {
         let ret = self.gen_print_expr(a);
         if a.ty.is_never() {
             return ret;
@@ -363,16 +384,16 @@ impl<'a> CodeGen<'a> {
 
         let newline = self.newline.unwrap();
         let newline = self.builder.set_global_ptr(newline);
-        let stdout = self.builder.set(1u64);
-        let len = self.builder.set(1u64);
-        let write = self.builder.set(1u64);
+        let stdout = Value::Int(1, ITy::I64);
+        let write = Value::Int(1, ITy::I64);
+        let len = Value::Int(1, ITy::I64);
 
         self.builder
-            .syscall_x64_linux(ITy::I64, write, [stdout, newline, len]);
+            .syscall_x64_linux(ITy::I64, write, [stdout, newline.into(), len]);
 
         ret
     }
-    fn convert_int(&mut self, r: RegID, from: IntTy, to: IntTy) -> RegID {
+    fn convert_int(&mut self, r: Value, from: IntTy, to: IntTy) -> Value {
         let at = to;
         let bt = from;
 
@@ -380,52 +401,41 @@ impl<'a> CodeGen<'a> {
 
         let r = if self.int_rank(at) > self.int_rank(bt) {
             if bt.signed {
-                self.builder.sext(aet, r)
+                self.builder.sext(aet, r).into()
             } else {
-                self.builder.zext(aet, r)
+                self.builder.zext(aet, r).into()
             }
         } else if self.int_rank(at) < self.int_rank(bt) {
-            self.builder.trunc(aet, r)
+            self.builder.trunc(aet, r).into()
         } else {
             r
         };
         r
     }
-    fn make_never_value(&mut self) -> RegID {
-        self.builder.set_poison(ETy::Void)
+    fn gen_var_expr(&mut self, var: &Var) -> Value {
+        self.vars[&var.id].into()
     }
-    fn gen_var_expr(&mut self, var: &Var) -> RegID {
-        self.vars[&var.id]
-    }
-    fn gen_assign_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
-        let ptr = self.gen_expr(a);
+    fn gen_assign_expr(&mut self, a: &Expr, b: &Expr) -> Value {
+        let ptr = self.gen_expr(a).as_reg();
         let value = self.gen_expr(b);
-
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
 
         self.builder.store(ptr, value);
 
-        self.builder.set(())
+        Value::Void
     }
-    fn gen_make_rvalue_expr(&mut self, a: &Expr) -> RegID {
-        let ptr = self.gen_expr(a);
+    fn gen_make_rvalue_expr(&mut self, a: &Expr) -> Value {
+        let ptr = self.gen_expr(a).as_reg();
         let ty = self.make_ir_ty(&a.ty);
-        self.builder.load(ty, ptr)
+        self.builder.load(ty, ptr).into()
     }
     fn gen_assign_arith_expr(
         &mut self,
         a: &Expr,
         b: &Expr,
-        make: fn(&mut Self, RegID, RegID) -> RegID,
-    ) -> RegID {
-        let ptr = self.gen_expr(a);
+        make: fn(&mut Self, Value, Value) -> RegID,
+    ) -> Value {
+        let ptr = self.gen_expr(a).as_reg();
         let r = self.gen_expr(b);
-
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
 
         let at = a.ty.as_int();
         let bt = b.ty.as_int();
@@ -433,19 +443,15 @@ impl<'a> CodeGen<'a> {
         let at_ir = self.make_ir_int_ty(at);
 
         let r = self.convert_int(r, bt, at);
-        let l = self.builder.load(at_ir, ptr);
+        let l = self.builder.load(at_ir, ptr).into();
         let res = make(self, l, r);
         self.builder.store(ptr, res);
 
-        self.builder.set(())
+        Value::Void
     }
-    fn gen_assign_div_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
-        let ptr = self.gen_expr(a);
+    fn gen_assign_div_expr(&mut self, a: &Expr, b: &Expr) -> Value {
+        let ptr = self.gen_expr(a).as_reg();
         let r = self.gen_expr(b);
-
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
 
         let at = a.ty.as_int();
         let bt = b.ty.as_int();
@@ -461,15 +467,11 @@ impl<'a> CodeGen<'a> {
         };
         self.builder.store(ptr, res);
 
-        self.builder.set(())
+        Value::Void
     }
-    fn gen_assign_mod_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
-        let ptr = self.gen_expr(a);
+    fn gen_assign_mod_expr(&mut self, a: &Expr, b: &Expr) -> Value {
+        let ptr = self.gen_expr(a).as_reg();
         let r = self.gen_expr(b);
-
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
 
         let at = a.ty.as_int();
         let bt = b.ty.as_int();
@@ -485,9 +487,9 @@ impl<'a> CodeGen<'a> {
         };
         self.builder.store(ptr, res);
 
-        self.builder.set(())
+        Value::Void
     }
-    fn gen_while_expr(&mut self, c: &Expr, b: &Expr) -> RegID {
+    fn gen_while_expr(&mut self, c: &Expr, b: &Expr) -> Value {
         let head = self.builder.add_block();
         let body = self.builder.add_block();
         let end = self.builder.add_block();
@@ -503,29 +505,26 @@ impl<'a> CodeGen<'a> {
         self.builder.jump(head);
 
         self.builder.select_block(end);
-        self.builder.set(())
+
+        Value::Void
     }
     fn gen_cmp_expr(
         &mut self,
         a: &Expr,
         b: &Expr,
         bound: bool,
-        make: [fn(&mut Builder<'a>, RegID, RegID) -> RegID; 2],
-    ) -> RegID {
+        make: [fn(&mut Builder<'a>, Value, Value) -> RegID; 2],
+    ) -> Value {
         let mut l = self.gen_expr(a);
         let mut r = self.gen_expr(b);
-
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
 
         let mut at = a.ty.as_int();
         let mut bt = b.ty.as_int();
 
         if at == bt && at.signed {
-            return make[0](&mut self.builder, l, r);
+            return make[0](&mut self.builder, l, r).into();
         } else if at == bt {
-            return make[1](&mut self.builder, l, r);
+            return make[1](&mut self.builder, l, r).into();
         }
 
         let end = self.builder.add_block();
@@ -565,9 +564,9 @@ impl<'a> CodeGen<'a> {
         self.builder.jump((end, [ret]));
         self.builder.select_block(end);
         let ret = self.builder.add_new_block_param(self.builder[ret].ty);
-        ret
+        ret.into()
     }
-    fn gen_if_expr(&mut self, c: &Expr, t: &Expr, f: &Expr) -> RegID {
+    fn gen_if_expr(&mut self, c: &Expr, t: &Expr, f: &Expr) -> Value {
         let then_block = self.builder.add_block();
         let else_block = self.builder.add_block();
         let end = self.builder.add_block();
@@ -587,14 +586,14 @@ impl<'a> CodeGen<'a> {
         let ty = self.make_ir_ty(&t.ty);
         let ret = self.builder.add_new_block_param(ty);
 
-        ret
+        ret.into()
     }
-    fn gen_cast_never(&mut self, to: &Ty, a: &Expr) -> RegID {
+    fn gen_cast_never(&mut self, to: &Ty, a: &Expr) -> Value {
         let _ = self.gen_expr(a);
         let ty = self.make_ir_ty(to);
-        self.builder.set_poison(ty)
+        self.builder.set_poison(ty).into()
     }
-    fn gen_equal_expr(&mut self, a: &Expr, b: &Expr, ne: bool) -> RegID {
+    fn gen_equal_expr(&mut self, a: &Expr, b: &Expr, ne: bool) -> Value {
         let l = self.gen_expr(a);
         let r = self.gen_expr(b);
 
@@ -604,17 +603,13 @@ impl<'a> CodeGen<'a> {
             Builder::test_eq
         };
 
-        if a.ty.is_never() || b.ty.is_never() {
-            return self.make_never_value();
-        }
-
         match (&a.ty, &b.ty) {
-            (Ty::Bool, Ty::Bool) => op(&mut self.builder, l, r),
-            (Ty::Int(at), Ty::Int(bt)) if at == bt => op(&mut self.builder, l, r),
+            (Ty::Bool, Ty::Bool) => op(&mut self.builder, l, r).into(),
+            (Ty::Int(at), Ty::Int(bt)) if at == bt => op(&mut self.builder, l, r).into(),
             _ => todo!(),
         }
     }
-    fn gen_and_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+    fn gen_and_expr(&mut self, a: &Expr, b: &Expr) -> Value {
         let eval_b = self.builder.add_block();
         let end = self.builder.add_block();
 
@@ -627,9 +622,9 @@ impl<'a> CodeGen<'a> {
 
         self.builder.select_block(end);
         let ret = self.builder.add_new_block_param(ETy::Bool);
-        ret
+        ret.into()
     }
-    fn gen_or_expr(&mut self, a: &Expr, b: &Expr) -> RegID {
+    fn gen_or_expr(&mut self, a: &Expr, b: &Expr) -> Value {
         let eval_b = self.builder.add_block();
         let end = self.builder.add_block();
 
@@ -642,16 +637,232 @@ impl<'a> CodeGen<'a> {
 
         self.builder.select_block(end);
         let ret = self.builder.add_new_block_param(ETy::Bool);
-        ret
+        ret.into()
+    }
+    fn gen_arr_splat(&mut self, value: &Expr, size: u64) -> Value {
+        let value = self.gen_expr(value);
+        self.builder.set_array_splat(value, size).into()
+    }
+    fn gen_index_expr(&mut self, lhs: &Expr, index: &Expr) -> Value {
+        let l = self.gen_expr(lhs).as_reg();
+        let i = self.gen_expr(index);
+
+        let Ty::Int(from) = index.ty else { panic!() };
+        let i = self.convert_int(i, from, IntTy::USIZE);
+
+        let element = match &lhs.ty {
+            Ty::Array(arr) => &*arr.element,
+            Ty::Slice(slice) => &*slice.element,
+            _ => panic!(),
+        };
+        let element = self.make_ir_ty(element);
+
+        if lhs.vkind == VKind::R {
+            self.builder.get_element(l, i).into()
+        } else {
+            let ptr = l;
+            if lhs.ty.has_size() {
+                self.builder.index_array(ptr, element, i).into()
+            } else {
+                todo!()
+            }
+        }
+    }
+    fn gen_addr_expr(&mut self, rhs: &Expr) -> Value {
+        let b = self.gen_expr(rhs);
+        b
+    }
+    fn gen_deref_expr(&mut self, rhs: &Expr) -> Value {
+        let b = self.gen_expr(rhs);
+        b
+    }
+    fn gen_call_expr(&mut self, lhs: &Expr, args: &[Expr]) -> Value {
+        let args: Vec<_> = args.iter().map(|a| self.gen_expr(a)).collect();
+
+        if let ExprKind::Fun(fun) = &lhs.kind {
+            let fid = self.funs[&fun.id];
+            self.builder.call(fid, args).into()
+        } else {
+            todo!()
+        }
+    }
+    fn gen_cast_int_expr(&mut self, to: &Ty, rhs: &Expr) -> Value {
+        let a = self.gen_expr(rhs);
+        let to = to.as_int();
+        let from = rhs.ty.as_int();
+        self.convert_int(a, from, to)
+    }
+    fn gen_negate_expr(&mut self, rhs: &Expr) -> Value {
+        let a = self.gen_expr(rhs);
+        self.builder.neg(a).into()
+    }
+    fn gen_do_while_expr(&mut self, c: &Expr, b: &Expr) -> Value {
+        let head = self.builder.add_block();
+        let body = self.builder.add_block();
+        let end = self.builder.add_block();
+
+        self.builder.jump(body);
+
+        self.builder.select_block(head);
+        let c = self.gen_expr(c);
+        self.builder.branch(c, body, end);
+
+        self.builder.select_block(body);
+        self.gen_expr(b);
+        self.builder.jump(head);
+
+        self.builder.select_block(end);
+        Value::Void
+    }
+    fn gen_slice_expr(&mut self, lhs: &Expr, range: &Range) -> Value {
+        let ptr = self.gen_expr(lhs).as_reg();
+        let ty = self.make_ir_int_ty(range.ty);
+        let (old_base, old_length, element) = match &lhs.ty {
+            Ty::Slice(sli) => {
+                let old_base = self.builder.get_member(ptr, 0);
+                let old_length = self.builder.get_member(ptr, 1);
+                (old_base, old_length.into(), &sli.element)
+            }
+            Ty::Array(arr) => {
+                let old_base = ptr;
+                let old_length = Value::Int(arr.size.cast_signed(), ITy::I64);
+                (old_base, old_length, &arr.element)
+            }
+            _ => panic!(),
+        };
+
+        let element = self.make_ir_ty(element);
+        let start = range
+            .lower
+            .as_ref()
+            .map(|l| {
+                let a = self.gen_expr(l);
+                self.convert_int(a, l.ty.as_int(), IntTy::USIZE).into()
+            })
+            .unwrap_or(Value::Int(0, ty));
+        let base = self.builder.index_array(old_base, element, start);
+
+        let length = if let Some(upper) = &range.upper {
+            let hi = self.gen_expr(upper);
+            let hi = self.convert_int(hi, upper.ty.as_int(), IntTy::USIZE);
+            match range.mode {
+                RangeMode::Exclusive => self.builder.sub(hi, start).into(),
+                RangeMode::Inclusive => {
+                    let len = self.builder.sub(hi, start);
+                    self.builder.add(len, 1).into()
+                }
+                RangeMode::Length => hi,
+            }
+        } else {
+            match range.mode {
+                RangeMode::Exclusive => self.builder.sub(old_length, start).into(),
+                RangeMode::Inclusive => panic!(),
+                RangeMode::Length => panic!(),
+            }
+        };
+
+        self.builder
+            .set_record(self.fat_ptr, [base.into(), length])
+            .into()
+    }
+    fn gen_for_expr(&mut self, var: &Rc<Var>, range: &Range, b: &Expr) -> Value {
+        let ty = self.make_ir_ty(&var.ty);
+        let (start, end) = self.gen_range(range);
+        let counter = self.vars[&var.id];
+
+        let cmp = if range.ty.signed {
+            Builder::test_l
+        } else {
+            Builder::test_b
+        };
+
+        let head = self.builder.add_block();
+        let body = self.builder.add_block();
+        let ender = self.builder.add_block();
+
+        self.builder.jump((head, [start]));
+
+        self.builder.select_block(head);
+        let i = self.builder.add_new_block_param(ty);
+        self.builder.store(counter, i);
+        let c = cmp(&mut self.builder, i, end);
+        self.builder.branch(c, body, ender);
+
+        self.builder.select_block(body);
+        self.gen_expr(b);
+        let i = self.builder.add(i, 1);
+        self.builder.jump((head, [i]));
+
+        self.builder.select_block(ender);
+
+        Value::Void
     }
 
-    fn make_ir_ty(&self, ty: &Ty) -> ETy {
+    fn gen_range(&mut self, range: &Range) -> (Value, Value) {
+        let (min, max) = self.int_min_max(range.ty);
+        let ity = self.make_ir_int_ty(range.ty);
+        let min = Value::Int(min, ity);
+        let max = Value::Int(max, ity);
+
+        let min = range
+            .lower
+            .as_ref()
+            .map(|l| self.gen_expr(l).into())
+            .unwrap_or(min);
+        let max = range
+            .upper
+            .as_ref()
+            .map(|l| self.gen_expr(l).into())
+            .unwrap_or(max);
+
+        let max = match range.mode {
+            cle_parser::ast::RangeMode::Exclusive => max,
+            cle_parser::ast::RangeMode::Inclusive => self.builder.add(max, 1).into(),
+            cle_parser::ast::RangeMode::Length => self.builder.add(min, max).into(),
+        };
+
+        (min, max)
+    }
+    fn int_min_max(&self, ty: IntTy) -> (i64, i64) {
+        assert_eq!(self.sym.target, Target::LINUX_X64);
+
+        match ty {
+            IntTy::U8 => (u8::MIN as i64, u8::MAX as i64),
+            IntTy::U16 => (u16::MIN as i64, u16::MAX as i64),
+            IntTy::U32 => (u32::MIN as i64, u32::MAX as i64),
+            IntTy::U64 => (u64::MIN as i64, u64::MAX as i64),
+            IntTy::USIZE => (u64::MIN as i64, u64::MAX as i64),
+            IntTy::UPTR => (u64::MIN as i64, u64::MAX as i64),
+            IntTy::I8 => (i8::MIN as i64, i8::MAX as i64),
+            IntTy::I16 => (i16::MIN as i64, i16::MAX as i64),
+            IntTy::I32 => (i32::MIN as i64, i32::MAX as i64),
+            IntTy::I64 => (i64::MIN as i64, i64::MAX as i64),
+            IntTy::ISIZE => (i64::MIN as i64, i64::MAX as i64),
+            IntTy::IPTR => (i64::MIN as i64, i64::MAX as i64),
+        }
+    }
+
+    fn make_ir_ty(&mut self, ty: &Ty) -> ETy {
         match ty {
             Ty::Error => ETy::Void,
             Ty::Never => ETy::Void,
             Ty::Unit => ETy::Void,
             Ty::Bool => ETy::Bool,
             &Ty::Int(int_ty) => ETy::Int(self.make_ir_int_ty(int_ty)),
+            Ty::Array(arr) => {
+                let size = arr.size;
+                let element = self.make_ir_ty(&arr.element);
+                self.builder.create_arr_ty(element, size).into()
+            }
+            Ty::Slice(_) => unreachable!(),
+            Ty::Ptr(ptr) => {
+                if ptr.pointee.has_size() {
+                    ETy::Ptr
+                } else {
+                    self.fat_ptr.into()
+                }
+            }
+            Ty::Fun(_) => ETy::Ptr,
         }
     }
     fn make_ir_int_ty(&self, ty: IntTy) -> ITy {
@@ -674,24 +885,44 @@ impl<'a> CodeGen<'a> {
         }
     }
     fn mangle_ty(&self, ty: &Ty) -> String {
-        match ty {
-            Ty::Error => format!("TYerror"),
-            Ty::Never => format!("TYnever"),
-            Ty::Bool => format!("TYbool"),
-            Ty::Unit => format!("TYunit"),
-            Ty::Int(IntTy::U8) => format!("TYu8"),
-            Ty::Int(IntTy::U16) => format!("TYu16"),
-            Ty::Int(IntTy::U32) => format!("TYu32"),
-            Ty::Int(IntTy::U64) => format!("TYu64"),
-            Ty::Int(IntTy::USIZE) => format!("TYusize"),
-            Ty::Int(IntTy::UPTR) => format!("TYuptr"),
-            Ty::Int(IntTy::I8) => format!("TYi8"),
-            Ty::Int(IntTy::I16) => format!("TYi16"),
-            Ty::Int(IntTy::I32) => format!("TYi32"),
-            Ty::Int(IntTy::I64) => format!("TYi64"),
-            Ty::Int(IntTy::ISIZE) => format!("TYisize"),
-            Ty::Int(IntTy::IPTR) => format!("TYiptr"),
-        }
+        let ty = self.mangle_ty_prime(ty);
+        format!("TY{ty}")
+    }
+    fn mangle_ty_prime(&self, ty: &Ty) -> String {
+        let str = match &ty {
+            Ty::Error => format!("error"),
+            Ty::Never => format!("never"),
+            Ty::Bool => format!("bool"),
+            Ty::Unit => format!("unit"),
+            Ty::Int(IntTy::U8) => format!("u8"),
+            Ty::Int(IntTy::U16) => format!("u16"),
+            Ty::Int(IntTy::U32) => format!("u32"),
+            Ty::Int(IntTy::U64) => format!("u64"),
+            Ty::Int(IntTy::USIZE) => format!("usize"),
+            Ty::Int(IntTy::UPTR) => format!("uptr"),
+            Ty::Int(IntTy::I8) => format!("i8"),
+            Ty::Int(IntTy::I16) => format!("i16"),
+            Ty::Int(IntTy::I32) => format!("i32"),
+            Ty::Int(IntTy::I64) => format!("i64"),
+            Ty::Int(IntTy::ISIZE) => format!("isize"),
+            Ty::Int(IntTy::IPTR) => format!("iptr"),
+            Ty::Array(arr) => {
+                let element = self.mangle_ty_prime(&arr.element);
+                format!("arr{}_{element}", arr.size)
+            }
+            Ty::Slice(slice) => {
+                let element = self.mangle_ty_prime(&slice.element);
+                format!("slice_{element}")
+            }
+            Ty::Ptr(ptr) => {
+                let m = if ptr.mutable { "m" } else { "" };
+                let pointee = self.mangle_ty_prime(&ptr.pointee);
+                format!("ptr{m}_{pointee}")
+            }
+            Ty::Fun(_fun) => todo!(),
+        };
+        let len = str.len();
+        format!("{len}{str}")
     }
 
     fn get_print_fun(&mut self, ty: &Ty) -> FunID {
@@ -720,6 +951,17 @@ impl<'a> CodeGen<'a> {
 
         match ty {
             &Ty::Int(int) => self.print_int(value, int),
+            Ty::Ptr(ptr) => match &*ptr.pointee {
+                Ty::Slice(sli) if *sli.element == Ty::Int(IntTy::U8) => {
+                    let ptr = self.builder.get_member(value, 0).into();
+                    let len = self.builder.get_member(value, 1).into();
+                    let stdout = Value::from(1u64);
+                    let write = Value::from(1u64);
+                    self.builder
+                        .syscall_x64_linux(ITy::I64, write, [stdout, ptr, len]);
+                }
+                _ => todo!(),
+            },
             _ => todo!(),
         }
 

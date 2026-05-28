@@ -1,5 +1,4 @@
 use std::{
-    borrow::Borrow,
     cell::{Ref, RefCell},
     rc::{Rc, Weak},
 };
@@ -39,6 +38,12 @@ impl Sym {
 
         var
     }
+    pub fn add_param(&self, fun: &Rc<Fun>, name: String, ty: Ty, mutable: bool) -> Rc<Var> {
+        let var = self.add_var(fun, name, ty, mutable);
+
+        fun.params.borrow_mut().push(Rc::clone(&var));
+        var
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +52,7 @@ pub struct Fun {
     pub name: String,
     pub ret_ty: Ty,
     vars: RefCell<Vec<Rc<Var>>>,
+    params: RefCell<Vec<Rc<Var>>>,
 }
 impl Fun {
     fn new(id: usize, name: String, ret_ty: Ty) -> Self {
@@ -55,11 +61,15 @@ impl Fun {
             name,
             ret_ty,
             vars: RefCell::new(Vec::new()),
+            params: RefCell::new(Vec::new()),
         }
     }
 
     pub fn vars(&self) -> Ref<Vec<Rc<Var>>> {
         self.vars.borrow()
+    }
+    pub fn params(&self) -> Ref<Vec<Rc<Var>>> {
+        self.params.borrow()
     }
 }
 

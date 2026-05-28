@@ -9,7 +9,7 @@ pub struct Token<'a> {
     pub kind: TokenKind,
 }
 
-pub fn lex(src: &str) -> Vec<Token> {
+pub fn lex(src: &'_ str) -> Vec<Token<'_>> {
     let mut tokens: Vec<_> = TokenKind::lexer(src)
         .spanned()
         .map(|(t, s)| {
@@ -67,8 +67,6 @@ pub enum TokenKind {
     DoubleColon,
     #[token("&")]
     Ampersand,
-    #[token("&|")]
-    AmpersandBar,
     #[token("!")]
     Exclaim,
 
@@ -127,4 +125,12 @@ pub enum TokenKind {
     DoubleAmpersand,
     #[token("||")]
     DoubleBar,
+    #[token("#")]
+    Hashtag,
+    #[token(",")]
+    Comma,
+    #[token(".")]
+    Period,
+    #[token("..")]
+    DoublePeriod,
 }

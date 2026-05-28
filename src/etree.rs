@@ -1,6 +1,8 @@
+use cle_parser::ast::RangeMode;
+
 use crate::{
     sym::{Fun, Var},
-    ty::Ty,
+    ty::{IntTy, Ty},
 };
 use std::rc::Rc;
 
@@ -63,6 +65,17 @@ pub enum ExprKind {
     MakeRValue(Box<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     While(Box<Expr>, Box<Expr>),
+    ArraySplat(Box<Expr>, u64),
+    Index(Box<Expr>, Box<Expr>),
+    Addr(Box<Expr>),
+    Deref(Box<Expr>),
+    Call(Box<Expr>, Vec<Expr>),
+    Fun(Rc<Fun>),
+    CastInt(Box<Expr>),
+    Negate(Box<Expr>),
+    DoWhile(Box<Expr>, Box<Expr>),
+    Slice(Box<Expr>, Box<Range>),
+    For(Rc<Var>, Box<Range>, Box<Expr>),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -86,4 +99,12 @@ pub enum BinOp {
     GreaterEqual,
     And,
     Or,
+}
+
+#[derive(Clone, Debug)]
+pub struct Range {
+    pub ty: IntTy,
+    pub lower: Option<Expr>,
+    pub upper: Option<Expr>,
+    pub mode: RangeMode,
 }
