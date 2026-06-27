@@ -1,0 +1,34 @@
+import maths/abs;
+
+print_u64 :: pub fun (x u64) {
+    lem x = x;
+    lem digits = [0u8; 32];
+    lem start = 32;
+
+    do_while x != 0 {
+        let digit = x % 10;
+        x /= 10;
+
+        start -= 1;
+        digits[start] = cast(digit) + 48;
+    }
+
+
+    @print &digits[start..];
+}
+println_u64 :: pub fun (x u64) {
+    print_u64(x);
+    @println "";
+}
+
+print_i64 :: pub fun (x i64) {
+    if x < 0 {
+        @print "-";
+    }
+    let x = abs.abs_i64_unsigned(x);
+    print_u64(x);
+}
+println_i64 :: pub fun (x i64) {
+    print_i64(x);
+    @println "";
+}

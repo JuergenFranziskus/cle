@@ -1,0 +1,5 @@
+
+abs_i64_unsigned :: pub fun (x i64) u64 {
+    let abs = if x < 0 { -x } else { x };
+    cast(abs)
+}

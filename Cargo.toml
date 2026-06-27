@@ -1,5 +1,5 @@
 [workspace]
-members = ["cle_parser"]
+members = []
 
 [package]
 name = "cle"
@@ -8,4 +8,4 @@ edition = "2024"
 
 [dependencies]
 eir = { path = "../eir" }
-cle_parser = { path = "cle_parser" }
+logos = "0.16.1"

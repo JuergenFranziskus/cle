@@ -1,0 +1,12 @@
+import io;
+
+main :: fun @entry () {
+    lem a = 0;
+    lem b = 1;
+    for i in 0, i < 20, 1 {
+        io.println_i64(a);
+        let c = a + b;
+        a = b;
+        b = c;
+    }
+}
